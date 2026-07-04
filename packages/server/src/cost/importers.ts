@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from '../db/store.js';
 import { tokenCost } from './pricing.js';
 
 /**
@@ -190,16 +190,18 @@ export function parseCostCsv(text: string, providerHint?: string): CostRecord[] 
   return out;
 }
 
-export function insertCostRecords(db: DatabaseSync, records: CostRecord[]): number {
-  const ins = db.prepare(
-    `INSERT INTO cost_records (provider, service, resource, environment, tag, period_start, period_end, amount, currency, usage_qty, usage_unit, meta)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
+export async function insertCostRecords(s: Store, records: CostRecord[]): Promise<number> {
   let n = 0;
-  for (const r of records) {
-    ins.run(r.provider, r.service, r.resource, r.environment, r.tag, r.periodStart, r.periodEnd,
-      r.amount, r.currency, r.usageQty, r.usageUnit, r.meta);
-    n++;
-  }
+  await s.tx(async () => {
+    for (const r of records) {
+      await s.run(
+        `INSERT INTO cost_records (provider, service, resource, environment, tag, period_start, period_end, amount, currency, usage_qty, usage_unit, meta)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        r.provider, r.service, r.resource, r.environment, r.tag, r.periodStart, r.periodEnd,
+        r.amount, r.currency, r.usageQty, r.usageUnit, r.meta,
+      );
+      n++;
+    }
+  });
   return n;
 }

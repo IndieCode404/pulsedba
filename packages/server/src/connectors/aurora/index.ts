@@ -161,6 +161,33 @@ export const auroraConnector: Connector = {
     return { metrics, findings };
   },
 
+  async inventory(cfg) {
+    const { rds } = awsClients(cfg);
+    const clusters = await rds.send(new DescribeDBClustersCommand({ MaxRecords: 100 }));
+    const filter = String(cfg.clusterFilter ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    const selected = (clusters.DBClusters ?? []).filter(
+      (c) => filter.length === 0 || filter.includes(c.DBClusterIdentifier ?? ''),
+    );
+    return {
+      version: `Amazon Aurora (${selected.length} clusters)`,
+      edition: 'managed',
+      properties: { region: String(cfg.region ?? '') },
+      databases: selected.map((c) => ({
+        name: c.DBClusterIdentifier ?? 'unknown',
+        sizeBytes: null,
+        state: c.Status ?? null,
+        created: c.ClusterCreateTime?.toISOString().slice(0, 10) ?? null,
+        extra: {
+          engine: `${c.Engine} ${c.EngineVersion}`,
+          members: c.DBClusterMembers?.length ?? 0,
+          writerEndpoint: c.Endpoint,
+          readerEndpoint: c.ReaderEndpoint,
+          multiAz: c.MultiAZ ? 'yes' : 'no',
+        },
+      })),
+    };
+  },
+
   async sessions(): Promise<SessionInfo[]> {
     return [];
   },

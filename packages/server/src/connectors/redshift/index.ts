@@ -160,6 +160,29 @@ export const redshiftConnector: Connector = {
     });
   },
 
+  async inventory(cfg) {
+    return withClient(cfg, async (c) => {
+      const v = await c.query('SELECT version() AS v');
+      let databases: import('../types.js').InventoryDatabase[] = [];
+      try {
+        const dbs = await c.query(`
+          SELECT database_name AS name, database_owner AS owner FROM svv_redshift_databases`);
+        databases = dbs.rows.map((d) => ({
+          name: String(d.name), owner: d.owner ? String(d.owner) : null, state: 'ONLINE',
+        }));
+      } catch {
+        const dbs = await c.query(`SELECT datname AS name FROM pg_database WHERE datname NOT LIKE 'template%'`);
+        databases = dbs.rows.map((d) => ({ name: String(d.name), state: 'ONLINE' }));
+      }
+      return {
+        version: String(v.rows[0].v),
+        edition: 'Amazon Redshift',
+        properties: {},
+        databases,
+      };
+    });
+  },
+
   async securityAudit(cfg) {
     return withClient(cfg, async (c) => {
       const result: import('../types.js').SecurityAuditResult = {};

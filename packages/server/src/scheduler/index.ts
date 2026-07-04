@@ -1,13 +1,13 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { nowSec } from '../db/index.js';
+import type { Store } from '../db/store.js';
 import { getConnector } from '../connectors/registry.js';
 import type { CollectResult } from '../connectors/types.js';
-import { getConnectionConfig, listDataSources } from '../datasources/store.js';
+import { getConnectionConfig, getDataSource, listDataSources } from '../datasources/store.js';
 import { evaluateAlerts } from '../alerts/evaluator.js';
-import { RETENTION_RAW_DAYS, RETENTION_ROLLUP_DAYS } from '../config.js';
 import { auditNewLogins, processSecurityAudit } from '../security/audit.js';
 import { runDiskForecasts } from '../capacity/forecast.js';
-import { getDataSource } from '../datasources/store.js';
+import { saveInventory } from '../inventory/store.js';
+import { RETENTION_RAW_DAYS, RETENTION_ROLLUP_DAYS } from '../config.js';
 
 /**
  * Polling scheduler: one timer tick per second; each enabled data source is
@@ -16,13 +16,13 @@ import { getDataSource } from '../datasources/store.js';
  */
 const running = new Set<string>();
 let timer: NodeJS.Timeout | null = null;
+const INVENTORY_INTERVAL_SEC = 6 * 3600;
 
-export function startScheduler(db: DatabaseSync): void {
+export function startScheduler(s: Store): void {
   if (timer) return;
-  timer = setInterval(() => void tick(db), 1000);
+  timer = setInterval(() => void tick(s).catch(() => undefined), 1000);
   timer.unref();
-  // hourly maintenance
-  const maint = setInterval(() => runMaintenance(db), 3600_000);
+  const maint = setInterval(() => void runMaintenance(s).catch(() => undefined), 3600_000);
   maint.unref();
 }
 
@@ -31,21 +31,21 @@ export function stopScheduler(): void {
   timer = null;
 }
 
-async function tick(db: DatabaseSync): Promise<void> {
+async function tick(s: Store): Promise<void> {
   const now = nowSec();
-  for (const ds of listDataSources(db)) {
+  for (const ds of await listDataSources(s)) {
     if (!ds.enabled || ds.is_demo || running.has(ds.id)) continue;
     const due = (ds.last_collect_at ?? 0) + ds.interval_sec <= now;
     if (!due) continue;
     running.add(ds.id);
-    void collectOne(db, ds.id, ds.engine).finally(() => running.delete(ds.id));
+    void collectOne(s, ds.id, ds.engine).finally(() => running.delete(ds.id));
   }
 }
 
-export async function collectOne(db: DatabaseSync, dsId: string, engine: string): Promise<void> {
+export async function collectOne(s: Store, dsId: string, engine: string): Promise<void> {
   const ts = nowSec();
   try {
-    const cfg = getConnectionConfig(db, dsId);
+    const cfg = await getConnectionConfig(s, dsId);
     const connector = getConnector(engine);
     const result = await connector.collect(cfg);
 
@@ -53,7 +53,7 @@ export async function collectOne(db: DatabaseSync, dsId: string, engine: string)
     if (connector.securityAudit) {
       try {
         const audit = await connector.securityAudit(cfg);
-        const { metrics } = processSecurityAudit(db, dsId, ts, audit);
+        const { metrics } = await processSecurityAudit(s, dsId, ts, audit);
         result.metrics.push(...metrics);
       } catch {
         /* audit source unavailable — connectors degrade gracefully */
@@ -61,89 +61,101 @@ export async function collectOne(db: DatabaseSync, dsId: string, engine: string)
     }
     // Security: first-time (user, host) login detection from live sessions
     try {
-      const ds = getDataSource(db, dsId);
-      if (ds) auditNewLogins(db, dsId, ds.created_at, await connector.sessions(cfg));
+      const ds = await getDataSource(s, dsId);
+      if (ds) await auditNewLogins(s, dsId, ds.created_at, await connector.sessions(cfg));
     } catch {
       /* sessions unavailable on this poll */
     }
+    // Inventory: refresh every ~6h
+    if (connector.inventory) {
+      try {
+        const inv = await s.get<{ collected_at: number }>(
+          'SELECT collected_at FROM inventory_instances WHERE ds_id = ?', dsId,
+        );
+        if (!inv || ts - inv.collected_at > INVENTORY_INTERVAL_SEC) {
+          await saveInventory(s, dsId, await connector.inventory(cfg));
+        }
+      } catch {
+        /* inventory optional */
+      }
+    }
 
-    storeCollectResult(db, dsId, ts, result);
-    db.prepare(
+    await storeCollectResult(s, dsId, ts, result);
+    await s.run(
       `UPDATE datasources SET last_collect_at = ?, last_status = 'ok', last_error = NULL WHERE id = ?`,
-    ).run(ts, dsId);
-    evaluateAlerts(db, dsId, ts);
+      ts, dsId,
+    );
+    await evaluateAlerts(s, dsId, ts);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    db.prepare(
+    await s.run(
       `UPDATE datasources SET last_collect_at = ?, last_status = 'error', last_error = ? WHERE id = ?`,
-    ).run(ts, msg.slice(0, 500), dsId);
+      ts, msg.slice(0, 500), dsId,
+    );
   }
 }
 
-export function storeCollectResult(
-  db: DatabaseSync,
+export async function storeCollectResult(
+  s: Store,
   dsId: string,
   ts: number,
   result: CollectResult,
-): void {
-  const insMetric = db.prepare(
-    'INSERT INTO metrics (ds_id, name, ts, value, dims) VALUES (?, ?, ?, ?, ?)',
-  );
+): Promise<void> {
   for (const m of result.metrics) {
     if (!Number.isFinite(m.value)) continue;
-    insMetric.run(dsId, m.name, ts, m.value, m.dims ? JSON.stringify(m.dims) : null);
+    await s.run(
+      'INSERT INTO metrics (ds_id, name, ts, value, dims) VALUES (?, ?, ?, ?, ?)',
+      dsId, m.name, ts, m.value, m.dims ? JSON.stringify(m.dims) : null,
+    );
   }
-  if (result.topQueries?.length) {
-    const ins = db.prepare(
+  for (const q of result.topQueries ?? []) {
+    await s.run(
       `INSERT INTO query_stats (ds_id, ts, query_hash, query_text, db_name, exec_count, total_time_ms, avg_time_ms, rows_processed, wait_info)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      dsId, ts, q.queryHash, q.queryText, q.database,
+      q.execCount, q.totalTimeMs, q.avgTimeMs, q.rowsProcessed, q.waitInfo ?? null,
     );
-    for (const q of result.topQueries) {
-      ins.run(
-        dsId, ts, q.queryHash, q.queryText, q.database,
-        q.execCount, q.totalTimeMs, q.avgTimeMs, q.rowsProcessed, q.waitInfo ?? null,
-      );
-    }
   }
-  if (result.findings?.length) {
-    const ins = db.prepare(
+  for (const f of result.findings ?? []) {
+    const exists = await s.get(
+      'SELECT id FROM advisor_findings WHERE ds_id = ? AND code = ? AND title = ? AND resolved = 0',
+      dsId, f.code, f.title,
+    );
+    if (exists) continue;
+    await s.run(
       `INSERT INTO advisor_findings (ds_id, ts, severity, code, title, detail, recommendation)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      dsId, ts, f.severity, f.code, f.title, f.detail, f.recommendation,
     );
-    // De-duplicate: keep one open finding per (ds, code, title)
-    const exists = db.prepare(
-      `SELECT id FROM advisor_findings WHERE ds_id = ? AND code = ? AND title = ? AND resolved = 0`,
-    );
-    for (const f of result.findings) {
-      if (exists.get(dsId, f.code, f.title)) continue;
-      ins.run(dsId, ts, f.severity, f.code, f.title, f.detail, f.recommendation);
-    }
   }
-  if (result.capacity?.length) {
-    const ins = db.prepare(
+  for (const c of result.capacity ?? []) {
+    await s.run(
       'INSERT INTO metrics (ds_id, name, ts, value, dims) VALUES (?, ?, ?, ?, ?)',
+      dsId, 'object_size_bytes', ts, c.sizeBytes,
+      JSON.stringify({ object: c.object, kind: c.kind }),
     );
-    for (const c of result.capacity) {
-      ins.run(dsId, 'object_size_bytes', ts, c.sizeBytes,
-        JSON.stringify({ object: c.object, kind: c.kind }));
-    }
   }
 }
 
 /** Roll raw metrics into hourly aggregates and prune per retention policy. */
-export function runMaintenance(db: DatabaseSync): void {
+export async function runMaintenance(s: Store): Promise<void> {
   const cutoffRaw = nowSec() - RETENTION_RAW_DAYS * 86400;
   const cutoffRollup = nowSec() - RETENTION_ROLLUP_DAYS * 86400;
-  db.exec(`
-    INSERT OR REPLACE INTO metrics_hourly (ds_id, name, hour_ts, avg_value, max_value, min_value, samples)
-    SELECT ds_id, name, (ts / 3600) * 3600, AVG(value), MAX(value), MIN(value), COUNT(*)
-    FROM metrics WHERE dims IS NULL
-    GROUP BY ds_id, name, (ts / 3600) * 3600;
-  `);
-  db.prepare('DELETE FROM metrics WHERE ts < ?').run(cutoffRaw);
-  db.prepare('DELETE FROM metrics_hourly WHERE hour_ts < ?').run(cutoffRollup);
-  db.prepare('DELETE FROM query_stats WHERE ts < ?').run(cutoffRaw);
-  db.prepare("DELETE FROM alert_events WHERE status = 'resolved' AND ts < ?").run(cutoffRollup);
+  const rollups = await s.all<{ ds_id: string; name: string; h: number; a: number; mx: number; mn: number; n: number }>(
+    `SELECT ds_id, name, (ts / 3600) * 3600 AS h, AVG(value) AS a, MAX(value) AS mx, MIN(value) AS mn, COUNT(*) AS n
+     FROM metrics WHERE dims IS NULL GROUP BY ds_id, name, (ts / 3600) * 3600`,
+  );
+  for (const r of rollups) {
+    await s.upsert(
+      'metrics_hourly',
+      { ds_id: r.ds_id, name: r.name, hour_ts: r.h },
+      { avg_value: r.a, max_value: r.mx, min_value: r.mn, samples: r.n },
+    );
+  }
+  await s.run('DELETE FROM metrics WHERE ts < ?', cutoffRaw);
+  await s.run('DELETE FROM metrics_hourly WHERE hour_ts < ?', cutoffRollup);
+  await s.run('DELETE FROM query_stats WHERE ts < ?', cutoffRaw);
+  await s.run(`DELETE FROM alert_events WHERE status = 'resolved' AND ts < ?`, cutoffRollup);
   // Proactive capacity: "disk full in ~N days" findings with add-X-GB advice
-  runDiskForecasts(db);
+  await runDiskForecasts(s);
 }

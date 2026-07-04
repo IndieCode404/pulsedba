@@ -241,6 +241,33 @@ export const rdsConnector: Connector = {
     return { metrics, findings };
   },
 
+  async inventory(cfg) {
+    const { rds } = awsClients(cfg);
+    const r = await rds.send(new DescribeDBInstancesCommand({ MaxRecords: 100 }));
+    const filter = String(cfg.instanceFilter ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    const instances = (r.DBInstances ?? []).filter(
+      (i) => !i.DBClusterIdentifier && (filter.length === 0 || filter.includes(i.DBInstanceIdentifier ?? '')),
+    );
+    return {
+      version: `Amazon RDS (${instances.length} instances)`,
+      edition: 'managed',
+      properties: { region: String(cfg.region ?? '') },
+      databases: instances.map((i) => ({
+        name: i.DBInstanceIdentifier ?? 'unknown',
+        sizeBytes: (i.AllocatedStorage ?? 0) * 1024 ** 3,
+        state: i.DBInstanceStatus ?? null,
+        owner: null,
+        created: i.InstanceCreateTime?.toISOString().slice(0, 10) ?? null,
+        extra: {
+          engine: `${i.Engine} ${i.EngineVersion}`,
+          class: i.DBInstanceClass,
+          multiAz: i.MultiAZ ? 'yes' : 'no',
+          endpoint: i.Endpoint?.Address,
+        },
+      })),
+    };
+  },
+
   // Management plane has no live sessions; use a direct engine connection for that.
   async sessions(): Promise<SessionInfo[]> {
     return [];

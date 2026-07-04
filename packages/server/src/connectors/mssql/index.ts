@@ -273,6 +273,74 @@ export const mssqlConnector: Connector = {
     });
   },
 
+  async inventory(cfg) {
+    // dbatools enrichment when available (auto-detected), pure SQL otherwise
+    const { dbatoolsInventory } = await import('../../integrations/dbatools.js');
+    const viaDbatools = await dbatoolsInventory(
+      String(cfg.host ?? 'localhost'), Number(cfg.port ?? 1433),
+      String(cfg.username ?? ''), String(cfg.password ?? ''),
+    );
+
+    return withPool(cfg, async (p) => {
+      const props = await p.request().query(`
+        SELECT @@VERSION AS v,
+               SERVERPROPERTY('Edition') AS edition,
+               SERVERPROPERTY('ProductLevel') AS level,
+               SERVERPROPERTY('IsHadrEnabled') AS hadr,
+               SERVERPROPERTY('Collation') AS collation,
+               (SELECT DATEDIFF(SECOND, sqlserver_start_time, GETDATE()) FROM sys.dm_os_sys_info) AS uptime,
+               (SELECT host_platform + ' ' + host_distribution FROM sys.dm_os_host_info) AS host_os`);
+      const r = props.recordset[0];
+
+      let databases: import('../types.js').InventoryDatabase[];
+      if (viaDbatools) {
+        databases = viaDbatools.map((d) => ({
+          name: d.Name,
+          sizeBytes: d.SizeMB ? d.SizeMB * 1024 * 1024 : null,
+          state: d.Status ?? null,
+          recoveryModel: d.RecoveryModel ?? null,
+          owner: d.Owner ?? null,
+          created: d.CreateDate ?? null,
+          compatLevel: d.CompatibilityLevel?.replace(/\D/g, '') ?? null,
+          lastBackup: d.LastFullBackup ? Math.floor(new Date(d.LastFullBackup).getTime() / 1000) : null,
+          extra: { source: 'dbatools' },
+        }));
+      } else {
+        const dbs = await p.request().query(`
+          SELECT d.name, d.state_desc, d.recovery_model_desc, d.compatibility_level,
+                 SUSER_SNAME(d.owner_sid) AS owner, CONVERT(varchar(10), d.create_date, 120) AS created,
+                 (SELECT SUM(CAST(size AS bigint)) * 8192 FROM sys.master_files mf WHERE mf.database_id = d.database_id) AS bytes,
+                 (SELECT MAX(backup_finish_date) FROM msdb.dbo.backupset b
+                  WHERE b.database_name = d.name AND b.type = 'D') AS last_backup
+          FROM sys.databases d ORDER BY d.name`);
+        databases = dbs.recordset.map((d) => ({
+          name: String(d.name),
+          sizeBytes: d.bytes === null ? null : Number(d.bytes),
+          state: d.state_desc ? String(d.state_desc) : null,
+          recoveryModel: d.recovery_model_desc ? String(d.recovery_model_desc) : null,
+          owner: d.owner ? String(d.owner) : null,
+          created: d.created ? String(d.created) : null,
+          compatLevel: d.compatibility_level ? String(d.compatibility_level) : null,
+          lastBackup: d.last_backup ? Math.floor(new Date(d.last_backup).getTime() / 1000) : null,
+        }));
+      }
+
+      return {
+        version: String(r.v).split('\n')[0],
+        edition: r.edition ? String(r.edition) : null,
+        hostOs: r.host_os ? String(r.host_os) : null,
+        uptimeSec: r.uptime === null ? null : Number(r.uptime),
+        properties: {
+          productLevel: String(r.level ?? ''),
+          collation: String(r.collation ?? ''),
+          alwaysOn: Number(r.hadr) === 1 ? 'enabled' : 'disabled',
+          inventorySource: viaDbatools ? 'dbatools' : 'sql',
+        },
+        databases,
+      };
+    });
+  },
+
   async securityAudit(cfg) {
     return withPool(cfg, async (p) => {
       const result: import('../types.js').SecurityAuditResult = {};

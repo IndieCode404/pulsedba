@@ -209,6 +209,29 @@ export const postgresConnector: Connector = {
     });
   },
 
+  async inventory(cfg) {
+    return withClient(cfg, async (c) => {
+      const v = await c.query(`SELECT version() AS v,
+        EXTRACT(EPOCH FROM (now() - pg_postmaster_start_time()))::bigint AS uptime`);
+      const dbs = await c.query(`
+        SELECT d.datname AS name, pg_database_size(d.datname) AS bytes,
+               pg_get_userbyid(d.datdba) AS owner
+        FROM pg_database d WHERE NOT d.datistemplate ORDER BY d.datname`);
+      return {
+        version: String(v.rows[0].v).split(' on ')[0],
+        edition: 'Community',
+        uptimeSec: Number(v.rows[0].uptime),
+        properties: {},
+        databases: dbs.rows.map((d) => ({
+          name: String(d.name),
+          sizeBytes: Number(d.bytes),
+          state: 'ONLINE',
+          owner: d.owner ? String(d.owner) : null,
+        })),
+      };
+    });
+  },
+
   async securityAudit(cfg) {
     return withClient(cfg, async (c) => {
       // Failed logins live in server logs (not SQL-queryable) — we cover

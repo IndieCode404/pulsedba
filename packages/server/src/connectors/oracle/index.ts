@@ -265,6 +265,42 @@ export const oracleConnector: Connector = {
     });
   },
 
+  async inventory(cfg) {
+    return withConn(cfg, async (c) => {
+      const inst = await q(
+        c,
+        `SELECT i.version_full AS v, i.host_name AS host,
+                (SYSDATE - i.startup_time) * 86400 AS uptime,
+                d.name AS dbname, d.open_mode, d.database_role
+         FROM v$instance i, v$database d`,
+      );
+      const r = inst[0] ?? {};
+      const databases: import('../types.js').InventoryDatabase[] = [];
+      // PDBs when multitenant; otherwise the single database
+      try {
+        const pdbs = await q(c, `SELECT pdb_name, status FROM dba_pdbs`);
+        for (const p of pdbs) {
+          databases.push({ name: String(p.PDB_NAME), state: String(p.STATUS ?? 'UNKNOWN') });
+        }
+      } catch { /* not CDB */ }
+      if (!databases.length && r.DBNAME) {
+        databases.push({ name: String(r.DBNAME), state: String(r.OPEN_MODE ?? 'OPEN') });
+      }
+      try {
+        const size = await q(c, `SELECT SUM(bytes) AS b FROM dba_data_files`);
+        if (databases.length && size[0]?.B) databases[0].sizeBytes = Number(size[0].B);
+      } catch { /* no access */ }
+      return {
+        version: r.V ? `Oracle ${r.V}` : null,
+        edition: null,
+        hostOs: r.HOST ? String(r.HOST) : null,
+        uptimeSec: r.UPTIME === undefined ? null : Math.round(Number(r.UPTIME)),
+        properties: { role: String(r.DATABASE_ROLE ?? '') },
+        databases,
+      };
+    });
+  },
+
   async securityAudit(cfg) {
     return withConn(cfg, async (c) => {
       const result: import('../types.js').SecurityAuditResult = {};

@@ -1,22 +1,22 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { GetCostAndUsageCommand, CostExplorerClient } from '@aws-sdk/client-cost-explorer';
+import type { Store } from '../db/store.js';
 import { insertCostRecords, type CostRecord } from './importers.js';
 import { projectMonthEnd, type DailyTotal } from './forecast.js';
 
 /** Daily spend totals, optionally filtered by provider. */
-export function dailyTotals(db: DatabaseSync, provider?: string, sinceDays = 90): DailyTotal[] {
+export async function dailyTotals(s: Store, provider?: string, sinceDays = 90): Promise<DailyTotal[]> {
   const since = Math.floor(Date.now() / 1000) - sinceDays * 86400;
-  const rows = (
-    provider
-      ? db.prepare(
-          `SELECT (period_start / 86400) * 86400 AS day, SUM(amount) AS amt
-           FROM cost_records WHERE provider = ? AND period_start >= ? GROUP BY day ORDER BY day`,
-        ).all(provider, since)
-      : db.prepare(
-          `SELECT (period_start / 86400) * 86400 AS day, SUM(amount) AS amt
-           FROM cost_records WHERE period_start >= ? GROUP BY day ORDER BY day`,
-        ).all(since)
-  ) as { day: number; amt: number }[];
+  const rows = provider
+    ? await s.all<{ day: number; amt: number }>(
+        `SELECT (period_start / 86400) * 86400 AS day, SUM(amount) AS amt
+         FROM cost_records WHERE provider = ? AND period_start >= ? GROUP BY (period_start / 86400) * 86400 ORDER BY day`,
+        provider, since,
+      )
+    : await s.all<{ day: number; amt: number }>(
+        `SELECT (period_start / 86400) * 86400 AS day, SUM(amount) AS amt
+         FROM cost_records WHERE period_start >= ? GROUP BY (period_start / 86400) * 86400 ORDER BY day`,
+        since,
+      );
   return rows.map((r) => ({ dayTs: r.day, amount: r.amt }));
 }
 
@@ -30,36 +30,46 @@ export interface CostSummary {
   budgets: { id: number; name: string; provider: string | null; monthly_limit: number; spent: number; projected: number }[];
 }
 
-export function costSummary(db: DatabaseSync, now = new Date()): CostSummary {
+export async function costSummary(s: Store, now = new Date()): Promise<CostSummary> {
   const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) / 1000;
   const prevStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1) / 1000;
 
-  const proj = projectMonthEnd(dailyTotals(db), now);
-  const lastMonth = (db.prepare(
+  const proj = projectMonthEnd(await dailyTotals(s), now);
+  const lastMonth = (await s.get<{ s: number }>(
     'SELECT COALESCE(SUM(amount),0) AS s FROM cost_records WHERE period_start >= ? AND period_start < ?',
-  ).get(prevStart, monthStart) as { s: number }).s;
+    prevStart, monthStart,
+  ))!.s;
 
-  const byProvider = db.prepare(
+  const byProvider = await s.all<{ provider: string; amount: number }>(
     `SELECT provider, SUM(amount) AS amount FROM cost_records
-     WHERE period_start >= ? GROUP BY provider ORDER BY amount DESC`,
-  ).all(monthStart) as { provider: string; amount: number }[];
-
-  const byService = db.prepare(
+     WHERE period_start >= ? GROUP BY provider ORDER BY SUM(amount) DESC`,
+    monthStart,
+  );
+  const byService = await s.all<{ provider: string; service: string; amount: number }>(
     `SELECT provider, service, SUM(amount) AS amount FROM cost_records
-     WHERE period_start >= ? GROUP BY provider, service ORDER BY amount DESC LIMIT 25`,
-  ).all(monthStart) as { provider: string; service: string; amount: number }[];
+     WHERE period_start >= ? GROUP BY provider, service ORDER BY SUM(amount) DESC LIMIT 25`,
+    monthStart,
+  );
 
-  const budgets = (db.prepare('SELECT * FROM budgets').all() as {
-    id: number; name: string; provider: string | null; monthly_limit: number;
-  }[]).map((b) => {
-    const spent = (db.prepare(
-      b.provider
-        ? 'SELECT COALESCE(SUM(amount),0) AS s FROM cost_records WHERE period_start >= ? AND provider = ?'
-        : 'SELECT COALESCE(SUM(amount),0) AS s FROM cost_records WHERE period_start >= ?',
-    ).get(...(b.provider ? [monthStart, b.provider] : [monthStart])) as { s: number }).s;
-    const p = b.provider ? projectMonthEnd(dailyTotals(db, b.provider), now).projectedTotal : proj.projectedTotal;
-    return { ...b, spent, projected: p };
-  });
+  const budgetRows = await s.all<{ id: number; name: string; provider: string | null; monthly_limit: number }>(
+    'SELECT * FROM budgets',
+  );
+  const budgets: CostSummary['budgets'] = [];
+  for (const b of budgetRows) {
+    const spent = b.provider
+      ? (await s.get<{ s: number }>(
+          'SELECT COALESCE(SUM(amount),0) AS s FROM cost_records WHERE period_start >= ? AND provider = ?',
+          monthStart, b.provider,
+        ))!.s
+      : (await s.get<{ s: number }>(
+          'SELECT COALESCE(SUM(amount),0) AS s FROM cost_records WHERE period_start >= ?',
+          monthStart,
+        ))!.s;
+    const p = b.provider
+      ? projectMonthEnd(await dailyTotals(s, b.provider), now).projectedTotal
+      : proj.projectedTotal;
+    budgets.push({ ...b, spent, projected: p });
+  }
 
   return {
     monthToDate: proj.monthToDate,
@@ -83,26 +93,29 @@ export interface CostInsight {
  * Performance↔cost linkage: join monitored data sources' utilization with
  * cost records to flag money going to idle or oversized resources.
  */
-export function costInsights(db: DatabaseSync): CostInsight[] {
+export async function costInsights(s: Store): Promise<CostInsight[]> {
   const insights: CostInsight[] = [];
-  const monthStart = (() => { const n = new Date(); return Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1) / 1000; })();
+  const n = new Date();
+  const monthStart = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1) / 1000;
+  const prevStart = Date.UTC(n.getUTCFullYear(), n.getUTCMonth() - 1, 1) / 1000;
 
   // Idle/oversized: average CPU < 15% over 7 days on a source we can price
-  const sources = db.prepare(
+  const sources = await s.all<{ id: string; name: string; engine: string; avg_cpu: number }>(
     `SELECT d.id, d.name, d.engine, AVG(m.value) AS avg_cpu
      FROM datasources d JOIN metrics m ON m.ds_id = d.id AND m.name = 'cpu_percent'
-     WHERE m.ts >= ? GROUP BY d.id HAVING COUNT(*) >= 24`,
-  ).all(Math.floor(Date.now() / 1000) - 7 * 86400) as { id: string; name: string; engine: string; avg_cpu: number }[];
-
-  for (const s of sources) {
-    if (s.avg_cpu < 15) {
-      const spend = (db.prepare(
+     WHERE m.ts >= ? GROUP BY d.id, d.name, d.engine HAVING COUNT(*) >= 24`,
+    Math.floor(Date.now() / 1000) - 7 * 86400,
+  );
+  for (const src of sources) {
+    if (src.avg_cpu < 15) {
+      const spend = (await s.get<{ s: number }>(
         `SELECT COALESCE(SUM(amount),0) AS s FROM cost_records
          WHERE period_start >= ? AND (resource LIKE '%' || ? || '%' OR service LIKE '%' || ? || '%')`,
-      ).get(monthStart, s.name, s.engine) as { s: number }).s;
+        monthStart, src.name, src.engine,
+      ))!.s;
       insights.push({
         severity: 'warning',
-        title: `${s.name} averages ${s.avg_cpu.toFixed(1)}% CPU over 7 days`,
+        title: `${src.name} averages ${src.avg_cpu.toFixed(1)}% CPU over 7 days`,
         detail: spend > 0
           ? `This instance appears oversized or idle and is linked to ~$${spend.toFixed(2)} of month-to-date spend.`
           : 'This instance appears oversized or idle. Consider downsizing.',
@@ -112,16 +125,18 @@ export function costInsights(db: DatabaseSync): CostInsight[] {
   }
 
   // Fast-growing services (>50% MoM)
-  const growth = db.prepare(
+  const growth = await s.all<{ provider: string; service: string; cur: number; prev: number }>(
     `SELECT provider, service,
        SUM(CASE WHEN period_start >= ? THEN amount ELSE 0 END) AS cur,
        SUM(CASE WHEN period_start < ? THEN amount ELSE 0 END) AS prev
      FROM cost_records WHERE period_start >= ?
-     GROUP BY provider, service HAVING prev > 10 AND cur > prev * 1.5
+     GROUP BY provider, service
+     HAVING SUM(CASE WHEN period_start < ? THEN amount ELSE 0 END) > 10
+        AND SUM(CASE WHEN period_start >= ? THEN amount ELSE 0 END) >
+            SUM(CASE WHEN period_start < ? THEN amount ELSE 0 END) * 1.5
      ORDER BY cur - prev DESC LIMIT 10`,
-  ).all(monthStart, monthStart,
-    Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - 1, 1) / 1000,
-  ) as { provider: string; service: string; cur: number; prev: number }[];
+    monthStart, monthStart, prevStart, monthStart, monthStart, monthStart,
+  );
   for (const g of growth) {
     insights.push({
       severity: 'warning',
@@ -138,7 +153,7 @@ export function costInsights(db: DatabaseSync): CostInsight[] {
  * The only outbound call is to AWS's billing API with the user's own account.
  */
 export async function pullAwsCostExplorer(
-  db: DatabaseSync,
+  s: Store,
   cfg: { accessKeyId: string; secretAccessKey: string; region?: string; days?: number },
 ): Promise<number> {
   const ce = new CostExplorerClient({
@@ -172,8 +187,9 @@ export async function pullAwsCostExplorer(
       });
     }
   }
-  // replace overlapping API-sourced rows to keep idempotent pulls
-  db.prepare(`DELETE FROM cost_records WHERE provider = 'aws' AND resource IS NULL AND meta IS NULL AND period_start >= ?`)
-    .run(new Date(`${fmt(start)}T00:00:00Z`).getTime() / 1000);
-  return insertCostRecords(db, records);
+  await s.run(
+    `DELETE FROM cost_records WHERE provider = 'aws' AND resource IS NULL AND meta IS NULL AND period_start >= ?`,
+    new Date(`${fmt(start)}T00:00:00Z`).getTime() / 1000,
+  );
+  return insertCostRecords(s, records);
 }

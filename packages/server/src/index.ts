@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOST, PORT } from './config.js';
-import { getDb } from './db/index.js';
+import { getStore } from './db/index.js';
 import { registerRoutes } from './routes/index.js';
 import { startScheduler, runMaintenance } from './scheduler/index.js';
 import { seedDefaultRules } from './alerts/evaluator.js';
@@ -19,9 +19,9 @@ async function main(): Promise<void> {
     );
   }
 
-  const db = getDb();
-  seedDefaultRules(db);
-  runMaintenance(db);
+  const db = await getStore();
+  await seedDefaultRules(db);
+  await runMaintenance(db);
 
   const app = Fastify({ logger: false, bodyLimit: 50 * 1024 * 1024 });
 

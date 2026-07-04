@@ -231,6 +231,24 @@ export const db2Connector: Connector = {
     });
   },
 
+  async inventory(cfg) {
+    return withConn(cfg, async (c) => {
+      const inst = await q(c, `SELECT service_level AS V, host_name AS HOST FROM TABLE(SYSPROC.ENV_GET_INST_INFO())`);
+      let sizeBytes: number | null = null;
+      try {
+        const ts = await q(c, `SELECT SUM(tbsp_total_pages * tbsp_page_size) AS B FROM TABLE(MON_GET_TABLESPACE(NULL, -2))`);
+        sizeBytes = ts[0]?.B === undefined ? null : Number(ts[0].B);
+      } catch { /* ignore */ }
+      return {
+        version: inst[0]?.V ? `Db2 ${String(inst[0].V)}` : null,
+        edition: null,
+        hostOs: inst[0]?.HOST ? String(inst[0].HOST) : null,
+        properties: {},
+        databases: [{ name: String(cfg.database ?? 'DB'), sizeBytes, state: 'ONLINE' }],
+      };
+    });
+  },
+
   async securityAudit(cfg) {
     return withConn(cfg, async (c) => {
       // Failed logins require the external db2audit facility; we cover

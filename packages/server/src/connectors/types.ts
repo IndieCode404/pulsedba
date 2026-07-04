@@ -97,6 +97,28 @@ export interface TestResult {
   serverVersion?: string;
 }
 
+export interface InventoryDatabase {
+  name: string;
+  sizeBytes?: number | null;
+  state?: string | null;
+  recoveryModel?: string | null;
+  owner?: string | null;
+  created?: string | null;
+  compatLevel?: string | null;
+  /** epoch seconds of the last full backup, when known */
+  lastBackup?: number | null;
+  extra?: Record<string, unknown>;
+}
+
+export interface InstanceInventory {
+  version?: string | null;
+  edition?: string | null;
+  hostOs?: string | null;
+  uptimeSec?: number | null;
+  properties?: Record<string, string>;
+  databases: InventoryDatabase[];
+}
+
 export interface SecurityAuditResult {
   /** Cumulative failed-login counter since server/audit start (engine-specific source). */
   failedLoginCount?: number | null;
@@ -112,6 +134,11 @@ export interface Connector {
   collect(cfg: ConnectionConfig): Promise<CollectResult>;
   /** Live sessions with blocking-chain info. Called on demand from the UI. */
   sessions(cfg: ConnectionConfig): Promise<SessionInfo[]>;
+  /**
+   * Optional: instance + database inventory (version, edition, databases with
+   * sizes/state/backups). Collected on creation and every ~6h.
+   */
+  inventory?(cfg: ConnectionConfig): Promise<InstanceInventory>;
   /**
    * Optional: login-security audit — failed logins and admin principals.
    * Called on each poll; degrade gracefully (return {}) when the engine's

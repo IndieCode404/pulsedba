@@ -223,6 +223,23 @@ export const couchbaseConnector: Connector = {
     return { metrics, findings, capacity, topQueries };
   },
 
+  async inventory(cfg) {
+    const pools = await rest<{ implementationVersion?: string }>(cfg, '/pools');
+    const pool = await rest<PoolsDefault>(cfg, '/pools/default');
+    const buckets = await rest<BucketInfo[]>(cfg, '/pools/default/buckets');
+    return {
+      version: `Couchbase ${pools.implementationVersion ?? ''}`.trim(),
+      edition: null,
+      properties: { nodes: String(pool.nodes.length) },
+      databases: buckets.map((b) => ({
+        name: b.name,
+        sizeBytes: b.basicStats.diskUsed,
+        state: 'ONLINE',
+        extra: { items: b.basicStats.itemCount, ramQuotaMB: Math.round(b.quota.ram / 1048576) },
+      })),
+    };
+  },
+
   async sessions(cfg): Promise<SessionInfo[]> {
     try {
       const rows = await n1ql<{

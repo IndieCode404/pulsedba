@@ -2,38 +2,47 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DB_PATH } from '../config.js';
+import type { Store } from './store.js';
+import { sqliteStore } from './sqlite.js';
 
 /**
- * Embedded storage using Node's built-in SQLite (zero native npm deps).
- * WAL mode for concurrent reads while the collector writes.
+ * Storage entry point. Backend is selected by PULSEDBA_STORE:
+ *  - 'sqlite' (default): embedded node:sqlite — zero setup.
+ *  - 'mssql': the user's own SQL Server as the primary repository.
  */
-let db: DatabaseSync | null = null;
+let store: Store | null = null;
 
-export function getDb(): DatabaseSync {
-  if (!db) {
+export async function getStore(): Promise<Store> {
+  if (store) return store;
+  if ((process.env.PULSEDBA_STORE ?? 'sqlite') === 'mssql') {
+    const { loadRepoConfig, mssqlStore } = await import('./mssqlStore.js');
+    store = await mssqlStore(loadRepoConfig());
+    console.log('[pulsedba] storage backend: SQL Server repository');
+  } else {
     mkdirSync(dirname(DB_PATH), { recursive: true });
-    db = new DatabaseSync(DB_PATH);
+    const db = new DatabaseSync(DB_PATH);
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA foreign_keys = ON');
-    migrate(db);
+    migrateSqlite(db);
+    store = sqliteStore(db);
   }
-  return db;
+  return store;
 }
 
-/** For tests: open an isolated in-memory database. */
-export function openMemoryDb(): DatabaseSync {
+/** For tests: isolated in-memory SQLite store. */
+export function openMemoryStore(): Store {
   const mem = new DatabaseSync(':memory:');
   mem.exec('PRAGMA foreign_keys = ON');
-  migrate(mem);
-  return mem;
+  migrateSqlite(mem);
+  return sqliteStore(mem);
 }
 
-export function closeDb(): void {
-  db?.close();
-  db = null;
+export async function closeStore(): Promise<void> {
+  await store?.close();
+  store = null;
 }
 
-function migrate(d: DatabaseSync): void {
+function migrateSqlite(d: DatabaseSync): void {
   d.exec(`
 CREATE TABLE IF NOT EXISTS datasources (
   id TEXT PRIMARY KEY,
@@ -41,14 +50,14 @@ CREATE TABLE IF NOT EXISTS datasources (
   engine TEXT NOT NULL,
   environment TEXT NOT NULL DEFAULT 'production',
   tags TEXT NOT NULL DEFAULT '[]',
-  config TEXT NOT NULL DEFAULT '{}',      -- non-secret connection config (host, port, database...)
-  secret TEXT,                            -- AES-256-GCM encrypted JSON (username/password/keys)
+  config TEXT NOT NULL DEFAULT '{}',
+  secret TEXT,
   enabled INTEGER NOT NULL DEFAULT 1,
   interval_sec INTEGER NOT NULL DEFAULT 60,
   is_demo INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   last_collect_at INTEGER,
-  last_status TEXT,                       -- 'ok' | 'error'
+  last_status TEXT,
   last_error TEXT
 );
 CREATE TABLE IF NOT EXISTS metrics (
@@ -88,7 +97,7 @@ CREATE TABLE IF NOT EXISTS advisor_findings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ds_id TEXT NOT NULL,
   ts INTEGER NOT NULL,
-  severity TEXT NOT NULL,                 -- 'info' | 'warning' | 'critical'
+  severity TEXT NOT NULL,
   code TEXT NOT NULL,
   title TEXT NOT NULL,
   detail TEXT NOT NULL,
@@ -99,15 +108,15 @@ CREATE INDEX IF NOT EXISTS idx_findings ON advisor_findings(ds_id, resolved, ts)
 CREATE TABLE IF NOT EXISTS alert_rules (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
-  ds_id TEXT,                             -- NULL = applies to all sources
+  ds_id TEXT,
   metric TEXT NOT NULL,
-  mode TEXT NOT NULL DEFAULT 'threshold', -- 'threshold' | 'anomaly'
-  op TEXT NOT NULL DEFAULT '>',           -- '>' | '<' | '>=' | '<='
+  mode TEXT NOT NULL DEFAULT 'threshold',
+  op TEXT NOT NULL DEFAULT '>',
   threshold REAL,
-  sigma REAL DEFAULT 3,                   -- anomaly sensitivity (k in mean ± k·σ)
+  sigma REAL DEFAULT 3,
   duration_sec INTEGER NOT NULL DEFAULT 0,
   severity TEXT NOT NULL DEFAULT 'warning',
-  channels TEXT NOT NULL DEFAULT '[]',    -- e.g. ["ui","webhook"]
+  channels TEXT NOT NULL DEFAULT '[]',
   enabled INTEGER NOT NULL DEFAULT 1,
   runbook TEXT
 );
@@ -116,7 +125,7 @@ CREATE TABLE IF NOT EXISTS alert_events (
   rule_id INTEGER NOT NULL,
   ds_id TEXT NOT NULL,
   ts INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'open',    -- 'open' | 'resolved' | 'acked'
+  status TEXT NOT NULL DEFAULT 'open',
   value REAL,
   message TEXT NOT NULL,
   resolved_ts INTEGER
@@ -125,14 +134,14 @@ CREATE INDEX IF NOT EXISTS idx_alert_events ON alert_events(status, ts);
 CREATE TABLE IF NOT EXISTS dashboards (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  layout TEXT NOT NULL,                   -- JSON: tiles, positions, slicers
+  layout TEXT NOT NULL,
   is_template INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS cost_records (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider TEXT NOT NULL,                 -- aws | azure | gcp | openai | anthropic | manual | ...
+  provider TEXT NOT NULL,
   service TEXT NOT NULL,
   resource TEXT,
   environment TEXT,
@@ -149,7 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_cost ON cost_records(provider, period_start);
 CREATE TABLE IF NOT EXISTS budgets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
-  provider TEXT,                          -- NULL = all providers
+  provider TEXT,
   monthly_limit REAL NOT NULL,
   currency TEXT NOT NULL DEFAULT 'USD'
 );
@@ -157,6 +166,48 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS login_seen (
+  ds_id TEXT NOT NULL,
+  login_user TEXT NOT NULL,
+  host TEXT NOT NULL,
+  first_seen INTEGER NOT NULL,
+  PRIMARY KEY (ds_id, login_user, host)
+);
+CREATE TABLE IF NOT EXISTS security_snapshots (
+  ds_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  PRIMARY KEY (ds_id, kind)
+);
+CREATE TABLE IF NOT EXISTS failed_login_cursor (
+  ds_id TEXT PRIMARY KEY,
+  last_count REAL NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inventory_instances (
+  ds_id TEXT PRIMARY KEY,
+  collected_at INTEGER NOT NULL,
+  version TEXT,
+  edition TEXT,
+  host_os TEXT,
+  uptime_sec INTEGER,
+  properties TEXT
+);
+CREATE TABLE IF NOT EXISTS inventory_databases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ds_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  size_bytes REAL,
+  state TEXT,
+  recovery_model TEXT,
+  owner TEXT,
+  created TEXT,
+  compat_level TEXT,
+  last_backup INTEGER,
+  extra TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_inventory_db ON inventory_databases(ds_id);
 `);
 }
 

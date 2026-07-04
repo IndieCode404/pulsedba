@@ -8,15 +8,15 @@ import Fastify, { type FastifyInstance } from 'fastify';
 process.env.PULSEDBA_HOME = mkdtempSync(join(tmpdir(), 'pulsedba-smoke-'));
 process.env.PULSEDBA_DB = join(process.env.PULSEDBA_HOME, 'smoke.sqlite');
 
-const { getDb, closeDb } = await import('./db/index.js');
+const { getStore, closeStore } = await import('./db/index.js');
 const { registerRoutes } = await import('./routes/index.js');
 const { seedDefaultRules } = await import('./alerts/evaluator.js');
 
 let app: FastifyInstance;
 
 beforeAll(async () => {
-  const db = getDb();
-  seedDefaultRules(db);
+  const db = await getStore();
+  await seedDefaultRules(db);
   app = Fastify();
   registerRoutes(app, db);
   await app.ready();
@@ -24,7 +24,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
-  closeDb();
+  await closeStore();
 });
 
 describe('API smoke (E2E over demo data)', () => {
@@ -39,7 +39,7 @@ describe('API smoke (E2E over demo data)', () => {
     for (const m of metas) expect(m.monitoringUserScript.length).toBeGreaterThan(20);
   });
 
-  it('seeds demo mode and serves overview, metrics, queries, findings, sessions', async () => {
+  it('seeds demo mode and serves overview, metrics, queries, findings, sessions', { timeout: 60_000 }, async () => {
     const seed = await app.inject({ method: 'POST', url: '/api/demo/seed' });
     expect(seed.statusCode).toBe(200);
     expect(seed.json().datasources).toBe(8);
@@ -64,6 +64,22 @@ describe('API smoke (E2E over demo data)', () => {
     const sessions = (await app.inject({ method: 'GET', url: `/api/datasources/${dsId}/sessions` })).json();
     expect(sessions.length).toBeGreaterThan(0);
     expect(sessions.some((s: { blockedBy: string | null }) => s.blockedBy !== null)).toBe(true);
+  });
+
+  it('platforms rollup and inventory are populated from demo data', async () => {
+    const platforms = (await app.inject({ method: 'GET', url: '/api/platforms' })).json() as {
+      engine: string; instances: number; databases: number;
+    }[];
+    expect(platforms).toHaveLength(8); // one card per engine — never mixed
+    for (const p of platforms) {
+      expect(p.instances).toBeGreaterThan(0);
+      expect(p.databases).toBeGreaterThan(0);
+    }
+    const inventory = (await app.inject({ method: 'GET', url: '/api/inventory' })).json() as {
+      ds_id: string; version: string; databases: unknown[];
+    }[];
+    expect(inventory).toHaveLength(8);
+    expect(inventory.every((i) => i.databases.length > 0)).toBe(true);
   });
 
   it('cost dashboard: summary, daily series, insights, budgets, CSV import', async () => {

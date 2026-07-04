@@ -5,42 +5,49 @@ import { join } from 'node:path';
 
 process.env.PULSEDBA_HOME ??= mkdtempSync(join(tmpdir(), 'pulsedba-test-'));
 
-const { openMemoryDb } = await import('../db/index.js');
+const { openMemoryStore } = await import('../db/index.js');
 const { seedDemo, removeDemo, isDemoSeeded } = await import('./generator.js');
+const { getInventory } = await import('../inventory/store.js');
 const { parseDuration } = await import('../connectors/couchbase/index.js');
 
 describe('demo mode', () => {
-  it('seeds all 8 engines with metric history, findings, and cost data', () => {
-    const db = openMemoryDb();
-    const result = seedDemo(db, 7);
+  it('seeds all 8 engines with metrics, findings, inventory, and cost data', async () => {
+    const s = openMemoryStore();
+    const result = await seedDemo(s, 7);
     expect(result.datasources).toBe(8);
-    expect(isDemoSeeded(db)).toBe(true);
+    expect(await isDemoSeeded(s)).toBe(true);
 
-    const engines = (db.prepare('SELECT DISTINCT engine FROM datasources WHERE is_demo = 1').all() as { engine: string }[])
+    const engines = (await s.all<{ engine: string }>('SELECT DISTINCT engine FROM datasources WHERE is_demo = 1'))
       .map((r) => r.engine).sort();
     expect(engines).toEqual(['aurora', 'couchbase', 'db2', 'mssql', 'oracle', 'postgres', 'rds', 'redshift']);
 
-    const metrics = (db.prepare('SELECT COUNT(*) AS n FROM metrics').get() as { n: number }).n;
-    expect(metrics).toBeGreaterThan(1000);
-    const findings = (db.prepare('SELECT COUNT(*) AS n FROM advisor_findings').get() as { n: number }).n;
-    expect(findings).toBeGreaterThan(3);
-    const costs = (db.prepare('SELECT COUNT(*) AS n FROM cost_records').get() as { n: number }).n;
-    expect(costs).toBeGreaterThan(500);
+    expect((await s.all('SELECT id FROM metrics LIMIT 1001')).length).toBeGreaterThan(1000);
+    expect((await s.all('SELECT id FROM advisor_findings')).length).toBeGreaterThan(3);
+    expect((await s.all('SELECT id FROM cost_records LIMIT 501')).length).toBeGreaterThan(500);
+
+    // inventory seeded for every engine, with databases
+    const inv = await getInventory(s);
+    expect(inv).toHaveLength(8);
+    for (const i of inv) {
+      expect(i.version).toBeTruthy();
+      expect(i.databases.length).toBeGreaterThan(2);
+    }
   });
 
-  it('removeDemo cleans everything demo-related', () => {
-    const db = openMemoryDb();
-    seedDemo(db, 3);
-    removeDemo(db);
-    expect(isDemoSeeded(db)).toBe(false);
-    expect((db.prepare('SELECT COUNT(*) AS n FROM metrics').get() as { n: number }).n).toBe(0);
+  it('removeDemo cleans everything demo-related', async () => {
+    const s = openMemoryStore();
+    await seedDemo(s, 3);
+    await removeDemo(s);
+    expect(await isDemoSeeded(s)).toBe(false);
+    expect(await s.all('SELECT id FROM metrics LIMIT 1')).toHaveLength(0);
+    expect(await getInventory(s)).toHaveLength(0);
   });
 
-  it('re-seeding is idempotent (no duplicates)', () => {
-    const db = openMemoryDb();
-    seedDemo(db, 3);
-    seedDemo(db, 3);
-    expect((db.prepare('SELECT COUNT(*) AS n FROM datasources WHERE is_demo = 1').get() as { n: number }).n).toBe(8);
+  it('re-seeding is idempotent (no duplicates)', async () => {
+    const s = openMemoryStore();
+    await seedDemo(s, 3);
+    await seedDemo(s, 3);
+    expect(await s.all('SELECT id FROM datasources WHERE is_demo = 1')).toHaveLength(8);
   });
 });
 

@@ -8,7 +8,7 @@ process.env.PULSEDBA_HOME ??= mkdtempSync(join(tmpdir(), 'pulsedba-test-'));
 const { parseCsv, parseCostCsv, detectFormat, insertCostRecords } = await import('./importers.js');
 const { tokenCost } = await import('./pricing.js');
 const { linearForecast, projectMonthEnd } = await import('./forecast.js');
-const { openMemoryDb } = await import('../db/index.js');
+const { openMemoryStore } = await import('../db/index.js');
 const { costSummary } = await import('./insights.js');
 
 describe('CSV parsing', () => {
@@ -87,16 +87,16 @@ describe('forecasting', () => {
 });
 
 describe('cost summary', () => {
-  it('aggregates by provider and evaluates budgets', () => {
-    const db = openMemoryDb();
+  it('aggregates by provider and evaluates budgets', async () => {
+    const store = openMemoryStore();
     const now = new Date();
     const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) / 1000;
-    insertCostRecords(db, [
+    await insertCostRecords(store, [
       { provider: 'aws', service: 'RDS', resource: null, environment: null, tag: null, periodStart: monthStart, periodEnd: monthStart + 86400, amount: 500, currency: 'USD', usageQty: null, usageUnit: null, meta: null },
       { provider: 'anthropic', service: 'claude-sonnet-5', resource: null, environment: null, tag: null, periodStart: monthStart, periodEnd: monthStart + 86400, amount: 50, currency: 'USD', usageQty: null, usageUnit: null, meta: null },
     ]);
-    db.prepare('INSERT INTO budgets (name, provider, monthly_limit) VALUES (?, ?, ?)').run('AI cap', 'anthropic', 40);
-    const s = costSummary(db, now);
+    await store.run('INSERT INTO budgets (name, provider, monthly_limit) VALUES (?, ?, ?)', 'AI cap', 'anthropic', 40);
+    const s = await costSummary(store, now);
     expect(s.monthToDate).toBe(550);
     expect(s.byProvider.find((p) => p.provider === 'aws')?.amount).toBe(500);
     const budget = s.budgets.find((b) => b.name === 'AI cap')!;

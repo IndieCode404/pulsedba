@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from '../db/store.js';
 import type { AlertRule } from './evaluator.js';
 
 /**
@@ -16,20 +16,18 @@ export interface NotifyPayload {
   runbook: string;
 }
 
-function getSetting(db: DatabaseSync, key: string): string | null {
-  const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-    | { value: string }
-    | undefined;
+async function getSetting(s: Store, key: string): Promise<string | null> {
+  const r = await s.get<{ value: string }>('SELECT value FROM settings WHERE [key] = ?', key);
   return r?.value ?? null;
 }
 
-export async function dispatchNotifications(db: DatabaseSync, p: NotifyPayload): Promise<void> {
+export async function dispatchNotifications(s: Store, p: NotifyPayload): Promise<void> {
   const channels = p.rule.channels.length ? p.rule.channels : ['ui'];
   for (const ch of channels) {
     try {
-      if (ch === 'webhook') await sendWebhook(db, p);
-      else if (ch === 'slack') await sendSlack(db, p);
-      else if (ch === 'email') await sendEmail(db, p);
+      if (ch === 'webhook') await sendWebhook(s, p);
+      else if (ch === 'slack') await sendSlack(s, p);
+      else if (ch === 'email') await sendEmail(s, p);
       // 'ui' is delivered by the frontend polling /api/alerts/events
     } catch (e) {
       console.error(`[notify] channel ${ch} failed:`, e instanceof Error ? e.message : e);
@@ -37,8 +35,8 @@ export async function dispatchNotifications(db: DatabaseSync, p: NotifyPayload):
   }
 }
 
-async function sendWebhook(db: DatabaseSync, p: NotifyPayload): Promise<void> {
-  const url = getSetting(db, 'notify.webhook.url');
+async function sendWebhook(s: Store, p: NotifyPayload): Promise<void> {
+  const url = await getSetting(s, 'notify.webhook.url');
   if (!url) return; // not configured → no outbound call
   await fetch(url, {
     method: 'POST',
@@ -56,8 +54,8 @@ async function sendWebhook(db: DatabaseSync, p: NotifyPayload): Promise<void> {
   });
 }
 
-async function sendSlack(db: DatabaseSync, p: NotifyPayload): Promise<void> {
-  const url = getSetting(db, 'notify.slack.webhook');
+async function sendSlack(s: Store, p: NotifyPayload): Promise<void> {
+  const url = await getSetting(s, 'notify.slack.webhook');
   if (!url) return;
   await fetch(url, {
     method: 'POST',
@@ -69,24 +67,20 @@ async function sendSlack(db: DatabaseSync, p: NotifyPayload): Promise<void> {
   });
 }
 
-async function sendEmail(db: DatabaseSync, p: NotifyPayload): Promise<void> {
-  const host = getSetting(db, 'notify.smtp.host');
-  const to = getSetting(db, 'notify.smtp.to');
+async function sendEmail(s: Store, p: NotifyPayload): Promise<void> {
+  const host = await getSetting(s, 'notify.smtp.host');
+  const to = await getSetting(s, 'notify.smtp.to');
   if (!host || !to) return;
   const { createTransport } = await import('nodemailer');
+  const user = await getSetting(s, 'notify.smtp.user');
   const transport = createTransport({
     host,
-    port: Number(getSetting(db, 'notify.smtp.port') ?? 587),
-    secure: getSetting(db, 'notify.smtp.secure') === 'true',
-    auth: getSetting(db, 'notify.smtp.user')
-      ? {
-          user: getSetting(db, 'notify.smtp.user')!,
-          pass: getSetting(db, 'notify.smtp.pass') ?? '',
-        }
-      : undefined,
+    port: Number((await getSetting(s, 'notify.smtp.port')) ?? 587),
+    secure: (await getSetting(s, 'notify.smtp.secure')) === 'true',
+    auth: user ? { user, pass: (await getSetting(s, 'notify.smtp.pass')) ?? '' } : undefined,
   });
   await transport.sendMail({
-    from: getSetting(db, 'notify.smtp.from') ?? 'pulsedba@localhost',
+    from: (await getSetting(s, 'notify.smtp.from')) ?? 'pulsedba@localhost',
     to,
     subject: `[PulseDBA ${p.rule.severity.toUpperCase()}] ${p.rule.name}`,
     text: `${p.message}\n\nRunbook:\n${p.runbook}`,
