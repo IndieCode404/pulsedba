@@ -1,0 +1,12 @@
+services:
+  pulsedba:
+    build: .
+    # published only on the host loopback — unreachable from the network
+    ports:
+      - '127.0.0.1:7654:7654'
+    volumes:
+      - pulsedba-data:/data
+    restart: unless-stopped
+
+volumes:
+  pulsedba-data:
