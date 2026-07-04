@@ -209,6 +209,21 @@ export const postgresConnector: Connector = {
     });
   },
 
+  async securityAudit(cfg) {
+    return withClient(cfg, async (c) => {
+      // Failed logins live in server logs (not SQL-queryable) — we cover
+      // privilege drift here; new-login detection is handled generically.
+      try {
+        const r = await c.query(
+          `SELECT rolname FROM pg_roles WHERE rolsuper OR rolcreaterole ORDER BY rolname`,
+        );
+        return { adminPrincipals: r.rows.map((x) => String(x.rolname)) };
+      } catch {
+        return {};
+      }
+    });
+  },
+
   async createMonitoringUser(adminCfg, user, password) {
     // Identifier sanitized (no quoting API for CREATE USER params in pg).
     if (!/^[a-z_][a-z0-9_]{0,62}$/.test(user)) {

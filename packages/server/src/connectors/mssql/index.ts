@@ -273,6 +273,46 @@ export const mssqlConnector: Connector = {
     });
   },
 
+  async securityAudit(cfg) {
+    return withPool(cfg, async (p) => {
+      const result: import('../types.js').SecurityAuditResult = {};
+      // Failed logins from the default trace (event_class 20 = Login Failed)
+      try {
+        const r = await p.request().query(`
+          DECLARE @trc nvarchar(500);
+          SELECT @trc = REVERSE(SUBSTRING(REVERSE(path), CHARINDEX('\\', REVERSE(path)), 500)) + 'log.trc'
+          FROM sys.traces WHERE is_default = 1;
+          SELECT COUNT(*) AS cnt FROM sys.fn_trace_gettable(@trc, DEFAULT) WHERE EventClass = 20;`);
+        result.failedLoginCount = Number(r.recordset[0]?.cnt ?? 0);
+        const who = await p.request().query(`
+          DECLARE @trc nvarchar(500);
+          SELECT @trc = REVERSE(SUBSTRING(REVERSE(path), CHARINDEX('\\', REVERSE(path)), 500)) + 'log.trc'
+          FROM sys.traces WHERE is_default = 1;
+          SELECT TOP 5 LoginName, HostName, StartTime FROM sys.fn_trace_gettable(@trc, DEFAULT)
+          WHERE EventClass = 20 ORDER BY StartTime DESC;`);
+        result.recentFailedLogins = who.recordset.map((x) => ({
+          ts: x.StartTime ? Math.floor(new Date(x.StartTime).getTime() / 1000) : null,
+          user: x.LoginName ?? null,
+          host: x.HostName ?? null,
+        }));
+      } catch {
+        /* default trace disabled or no permission */
+      }
+      // sysadmin members
+      try {
+        const a = await p.request().query(`
+          SELECT m.name FROM sys.server_role_members rm
+          JOIN sys.server_principals r ON r.principal_id = rm.role_principal_id AND r.name = 'sysadmin'
+          JOIN sys.server_principals m ON m.principal_id = rm.member_principal_id
+          WHERE m.type IN ('S','U','G')`);
+        result.adminPrincipals = a.recordset.map((x) => String(x.name));
+      } catch {
+        /* needs VIEW ANY DEFINITION */
+      }
+      return result;
+    });
+  },
+
   async createMonitoringUser(adminCfg, user, password) {
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(user)) {
       return { ok: false, message: 'Invalid username.' };

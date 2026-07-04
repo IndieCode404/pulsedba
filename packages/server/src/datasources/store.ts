@@ -147,6 +147,9 @@ export function updateDataSource(
 }
 
 export function deleteDataSource(db: DatabaseSync, id: string): void {
+  for (const t of ['login_seen', 'security_snapshots', 'failed_login_cursor']) {
+    try { db.prepare(`DELETE FROM ${t} WHERE ds_id = ?`).run(id); } catch { /* table not created yet */ }
+  }
   db.prepare('DELETE FROM datasources WHERE id = ?').run(id);
   db.prepare('DELETE FROM metrics WHERE ds_id = ?').run(id);
   db.prepare('DELETE FROM metrics_hourly WHERE ds_id = ?').run(id);

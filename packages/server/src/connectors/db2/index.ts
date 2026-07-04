@@ -231,6 +231,23 @@ export const db2Connector: Connector = {
     });
   },
 
+  async securityAudit(cfg) {
+    return withConn(cfg, async (c) => {
+      // Failed logins require the external db2audit facility; we cover
+      // admin-authority drift, which is SQL-queryable.
+      try {
+        const rows = await q(
+          c,
+          `SELECT grantee FROM syscat.dbauth
+           WHERE dbadmauth = 'Y' OR securityadmauth = 'Y'`,
+        );
+        return { adminPrincipals: rows.map((r) => String(r.GRANTEE).trim()) };
+      } catch {
+        return {};
+      }
+    });
+  },
+
   async sessions(cfg): Promise<SessionInfo[]> {
     return withConn(cfg, async (c) => {
       const rows = await q(

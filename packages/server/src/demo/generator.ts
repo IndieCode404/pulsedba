@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { nowSec } from '../db/index.js';
 import { createDataSource } from '../datasources/store.js';
 import { insertCostRecords, type CostRecord } from '../cost/importers.js';
+import { runDiskForecasts } from '../capacity/forecast.js';
 
 /**
  * Demo mode: seeds synthetic-but-realistic data for all 8 engines so anyone
@@ -87,7 +88,10 @@ function seedDemoInner(db: DatabaseSync, days: number): { datasources: number; m
       insMetric.run(ds.id, 'disk_used_pct', ts, Math.min(99, 55 + idx * 3 + ((ts - (now - days * daySec)) / (days * daySec)) * 12 + (rnd() - 0.5)), null);
       insMetric.run(ds.id, 'replication_lag_sec', ts, Math.max(0, wave(ts, daySec / 2, 3, 2, 4)), null);
       insMetric.run(ds.id, 'blocked_sessions', ts, rnd() > 0.97 ? Math.round(rnd() * 8) : 0, null);
-      metricCount += 6;
+      // failed logins: quiet baseline with a spike in the last 3 hours on source #0
+      const spike = idx === 0 && now - ts < 3 * 3600;
+      insMetric.run(ds.id, 'failed_logins', ts, spike ? 4 + Math.round(rnd() * 8) : rnd() > 0.9 ? 1 : 0, null);
+      metricCount += 7;
     }
     // A recent incident on the first two sources: CPU spike in the last 2h
     if (idx < 2) {
@@ -134,6 +138,22 @@ function seedDemoInner(db: DatabaseSync, days: number): { datasources: number; m
         'Autoextend headroom may be exhausted within ~9 days at current growth.',
         'Add a datafile or raise AUTOEXTEND MAXSIZE.');
     }
+    if (spec.engine === 'mssql') {
+      insF.run(ds.id, now, 'warning', 'security.login.failed_spike',
+        '23 failed logins since last check',
+        'Recent failures: app_svc@vpn-203, app_svc@vpn-203, sa@203.0.113.87, sa@203.0.113.87, admin@203.0.113.87.',
+        'Check for brute-force attempts or a misconfigured application retrying with bad credentials. Consider locking the account or blocking the source host.');
+      insF.run(ds.id, now, 'warning', 'security.privilege.drift',
+        'Admin privilege change detected: +contractor_jsmith',
+        'Admin-level principals changed. Added: [contractor_jsmith]. Removed: [none]. Current admins: sa, dba_team, contractor_jsmith.',
+        'Confirm this change went through your change-management process. Unexpected admin grants are a common escalation indicator — revoke and investigate if unplanned.');
+    }
+    if (spec.engine === 'postgres') {
+      insF.run(ds.id, now, 'info', 'security.login.new',
+        'New login pattern: analyst_kchen@vpn-88',
+        'User "analyst_kchen" connected from "vpn-88" for the first time on this source.',
+        'Verify this is an expected user/application host. If unexpected, review the account and its grants immediately.');
+    }
     if (spec.engine === 'couchbase') {
       insF.run(ds.id, now, 'warning', 'cb.bucket.quota', 'Bucket sessions at 91.4% of RAM quota',
         'High quota usage causes ejections and disk fetches (latency spikes).',
@@ -174,6 +194,9 @@ function seedDemoInner(db: DatabaseSync, days: number): { datasources: number; m
   }
   insertCostRecords(db, records);
 
+  // Real computed disk forecasts over the synthetic growth trend
+  runDiskForecasts(db);
+
   const hasBudget = (db.prepare('SELECT COUNT(*) AS n FROM budgets').get() as { n: number }).n;
   if (!hasBudget) {
     db.prepare('INSERT INTO budgets (name, provider, monthly_limit) VALUES (?, ?, ?)')
@@ -188,6 +211,9 @@ function seedDemoInner(db: DatabaseSync, days: number): { datasources: number; m
 export function removeDemo(db: DatabaseSync): void {
   const ids = (db.prepare('SELECT id FROM datasources WHERE is_demo = 1').all() as { id: string }[]).map((r) => r.id);
   for (const id of ids) {
+    for (const t of ['login_seen', 'security_snapshots', 'failed_login_cursor']) {
+      try { db.prepare(`DELETE FROM ${t} WHERE ds_id = ?`).run(id); } catch { /* table not created yet */ }
+    }
     db.prepare('DELETE FROM metrics WHERE ds_id = ?').run(id);
     db.prepare('DELETE FROM query_stats WHERE ds_id = ?').run(id);
     db.prepare('DELETE FROM advisor_findings WHERE ds_id = ?').run(id);

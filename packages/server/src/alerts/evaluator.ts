@@ -148,18 +148,23 @@ function round(v: number): number {
   return Math.round(v * 100) / 100;
 }
 
-/** Sensible starter rules applied to every new installation (editable in UI). */
+/** Sensible starter rules; each is added once by name so upgrades gain new defaults. */
 export function seedDefaultRules(db: DatabaseSync): void {
-  const count = (db.prepare('SELECT COUNT(*) AS n FROM alert_rules').get() as { n: number }).n;
-  if (count > 0) return;
+  const exists = db.prepare('SELECT 1 FROM alert_rules WHERE name = ?');
   const ins = db.prepare(
     `INSERT INTO alert_rules (name, ds_id, metric, mode, op, threshold, sigma, duration_sec, severity, channels, enabled)
      VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, '["ui"]', 1)`,
   );
-  ins.run('High CPU', 'cpu_percent', 'threshold', '>', 90, 3, 300, 'warning');
-  ins.run('Disk almost full', 'disk_used_pct', 'threshold', '>', 85, 3, 0, 'critical');
-  ins.run('Connection saturation', 'connections_pct', 'threshold', '>', 90, 3, 0, 'warning');
-  ins.run('Replication lag', 'replication_lag_sec', 'threshold', '>', 60, 3, 0, 'critical');
-  ins.run('Blocked sessions', 'blocked_sessions', 'threshold', '>', 5, 3, 120, 'warning');
-  ins.run('Cache hit anomaly', 'cache_hit_ratio', 'anomaly', '<', null, 3, 0, 'info');
+  const seed = (
+    name: string, metric: string, mode: string, op: string,
+    threshold: number | null, sigma: number, duration: number, severity: string,
+  ) => { if (!exists.get(name)) ins.run(name, metric, mode, op, threshold, sigma, duration, severity); };
+
+  seed('High CPU', 'cpu_percent', 'threshold', '>', 90, 3, 300, 'warning');
+  seed('Disk almost full', 'disk_used_pct', 'threshold', '>', 85, 3, 0, 'critical');
+  seed('Connection saturation', 'connections_pct', 'threshold', '>', 90, 3, 0, 'warning');
+  seed('Replication lag', 'replication_lag_sec', 'threshold', '>', 60, 3, 0, 'critical');
+  seed('Blocked sessions', 'blocked_sessions', 'threshold', '>', 5, 3, 120, 'warning');
+  seed('Cache hit anomaly', 'cache_hit_ratio', 'anomaly', '<', null, 3, 0, 'info');
+  seed('Failed login spike', 'failed_logins', 'threshold', '>=', 5, 3, 0, 'warning');
 }

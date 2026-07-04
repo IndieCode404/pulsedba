@@ -97,6 +97,14 @@ export interface TestResult {
   serverVersion?: string;
 }
 
+export interface SecurityAuditResult {
+  /** Cumulative failed-login counter since server/audit start (engine-specific source). */
+  failedLoginCount?: number | null;
+  recentFailedLogins?: { ts: number | null; user: string | null; host: string | null; detail?: string }[];
+  /** Current admin-level principals (sysadmin / superuser / DBA role / SYSADM). */
+  adminPrincipals?: string[];
+}
+
 export interface Connector {
   meta: ConnectorMeta;
   testConnection(cfg: ConnectionConfig): Promise<TestResult>;
@@ -104,6 +112,12 @@ export interface Connector {
   collect(cfg: ConnectionConfig): Promise<CollectResult>;
   /** Live sessions with blocking-chain info. Called on demand from the UI. */
   sessions(cfg: ConnectionConfig): Promise<SessionInfo[]>;
+  /**
+   * Optional: login-security audit — failed logins and admin principals.
+   * Called on each poll; degrade gracefully (return {}) when the engine's
+   * audit source is unavailable or unprivileged.
+   */
+  securityAudit?(cfg: ConnectionConfig): Promise<SecurityAuditResult>;
   /**
    * Optional: create the least-privilege monitoring user using temporary
    * admin credentials (used once, in memory, never stored).

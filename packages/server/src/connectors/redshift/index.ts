@@ -160,6 +160,33 @@ export const redshiftConnector: Connector = {
     });
   },
 
+  async securityAudit(cfg) {
+    return withClient(cfg, async (c) => {
+      const result: import('../types.js').SecurityAuditResult = {};
+      try {
+        const r = await c.query(`
+          SELECT COUNT(*) AS n FROM stl_connection_log
+          WHERE event = 'authentication failure'`);
+        result.failedLoginCount = Number(r.rows[0]?.n ?? 0);
+        const who = await c.query(`
+          SELECT username, remotehost, recordtime FROM stl_connection_log
+          WHERE event = 'authentication failure' ORDER BY recordtime DESC LIMIT 5`);
+        result.recentFailedLogins = who.rows.map((x) => ({
+          ts: x.recordtime ? Math.floor(new Date(x.recordtime).getTime() / 1000) : null,
+          user: x.username ? String(x.username).trim() : null,
+          host: x.remotehost ? String(x.remotehost).trim() : null,
+        }));
+      } catch {
+        /* needs SYSLOG ACCESS UNRESTRICTED */
+      }
+      try {
+        const a = await c.query(`SELECT usename FROM pg_user WHERE usesuper ORDER BY usename`);
+        result.adminPrincipals = a.rows.map((x) => String(x.usename).trim());
+      } catch { /* ignore */ }
+      return result;
+    });
+  },
+
   async sessions(cfg): Promise<SessionInfo[]> {
     return withClient(cfg, async (c) => {
       const r = await c.query(`

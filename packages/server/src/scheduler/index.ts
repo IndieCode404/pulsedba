@@ -5,6 +5,9 @@ import type { CollectResult } from '../connectors/types.js';
 import { getConnectionConfig, listDataSources } from '../datasources/store.js';
 import { evaluateAlerts } from '../alerts/evaluator.js';
 import { RETENTION_RAW_DAYS, RETENTION_ROLLUP_DAYS } from '../config.js';
+import { auditNewLogins, processSecurityAudit } from '../security/audit.js';
+import { runDiskForecasts } from '../capacity/forecast.js';
+import { getDataSource } from '../datasources/store.js';
 
 /**
  * Polling scheduler: one timer tick per second; each enabled data source is
@@ -43,7 +46,27 @@ export async function collectOne(db: DatabaseSync, dsId: string, engine: string)
   const ts = nowSec();
   try {
     const cfg = getConnectionConfig(db, dsId);
-    const result = await getConnector(engine).collect(cfg);
+    const connector = getConnector(engine);
+    const result = await connector.collect(cfg);
+
+    // Security: failed logins + admin-privilege drift (engines that support it)
+    if (connector.securityAudit) {
+      try {
+        const audit = await connector.securityAudit(cfg);
+        const { metrics } = processSecurityAudit(db, dsId, ts, audit);
+        result.metrics.push(...metrics);
+      } catch {
+        /* audit source unavailable — connectors degrade gracefully */
+      }
+    }
+    // Security: first-time (user, host) login detection from live sessions
+    try {
+      const ds = getDataSource(db, dsId);
+      if (ds) auditNewLogins(db, dsId, ds.created_at, await connector.sessions(cfg));
+    } catch {
+      /* sessions unavailable on this poll */
+    }
+
     storeCollectResult(db, dsId, ts, result);
     db.prepare(
       `UPDATE datasources SET last_collect_at = ?, last_status = 'ok', last_error = NULL WHERE id = ?`,
@@ -121,4 +144,6 @@ export function runMaintenance(db: DatabaseSync): void {
   db.prepare('DELETE FROM metrics_hourly WHERE hour_ts < ?').run(cutoffRollup);
   db.prepare('DELETE FROM query_stats WHERE ts < ?').run(cutoffRaw);
   db.prepare("DELETE FROM alert_events WHERE status = 'resolved' AND ts < ?").run(cutoffRollup);
+  // Proactive capacity: "disk full in ~N days" findings with add-X-GB advice
+  runDiskForecasts(db);
 }

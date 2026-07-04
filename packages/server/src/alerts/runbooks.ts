@@ -33,6 +33,13 @@ const RUNBOOKS: Record<string, string> = {
   bucket_quota_used_pct:
     'Couchbase bucket near quota: expect ejections and disk fetches (latency). Raise the RAM quota or ' +
     'add data nodes.',
+  failed_logins:
+    'Failed-login spike: identify the source user/host (Advisors page lists recent failures). A single ' +
+    'app user failing repeatedly is usually a rotated password not deployed everywhere; many users or ' +
+    'unknown hosts suggests a brute-force attempt — lock the account / block the host.',
+  admin_principals:
+    'Admin count changed: review the privilege-drift finding for exactly who was added or removed and ' +
+    'match it against change management.',
   db_load_avg:
     'High DB load (Performance Insights): inspect top wait events and SQL in the Performance page; ' +
     'correlate with deploys and batch schedules.',

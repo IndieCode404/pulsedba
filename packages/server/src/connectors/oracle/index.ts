@@ -265,6 +265,42 @@ export const oracleConnector: Connector = {
     });
   },
 
+  async securityAudit(cfg) {
+    return withConn(cfg, async (c) => {
+      const result: import('../types.js').SecurityAuditResult = {};
+      // Failed logins (return code ORA-01017) from unified or traditional audit trail
+      try {
+        const u = await q(
+          c,
+          `SELECT COUNT(*) AS N FROM unified_audit_trail
+           WHERE action_name = 'LOGON' AND return_code = 1017`,
+        );
+        result.failedLoginCount = Number(u[0]?.N ?? 0);
+      } catch {
+        try {
+          const t = await q(
+            c,
+            `SELECT COUNT(*) AS N FROM dba_audit_trail WHERE returncode = 1017`,
+          );
+          result.failedLoginCount = Number(t[0]?.N ?? 0);
+        } catch {
+          /* auditing not enabled / no access */
+        }
+      }
+      try {
+        const a = await q(
+          c,
+          `SELECT grantee FROM dba_role_privs WHERE granted_role = 'DBA'
+           UNION SELECT grantee FROM dba_sys_privs WHERE privilege = 'SYSDBA'`,
+        );
+        result.adminPrincipals = a.map((x) => String(x.GRANTEE));
+      } catch {
+        /* needs SELECT_CATALOG_ROLE */
+      }
+      return result;
+    });
+  },
+
   async sessions(cfg): Promise<SessionInfo[]> {
     return withConn(cfg, async (c) => {
       const rows = await q(
