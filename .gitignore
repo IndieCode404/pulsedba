@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.log
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+data/
+.pulsedba/
+coverage/
+.vite/
