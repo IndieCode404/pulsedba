@@ -56,8 +56,14 @@ export function Performance() {
       <p className="page-sub">Wait-time analysis, top queries, live sessions &amp; blocking chains.</p>
 
       <div className="panel row">
-        <select style={{ maxWidth: 280 }} value={dsId} onChange={(e) => setParams({ ds: e.target.value })}>
-          {sources.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.engine})</option>)}
+        <select style={{ maxWidth: 300 }} value={dsId} onChange={(e) => setParams({ ds: e.target.value })}>
+          {[...new Set(sources.map((s) => s.engine))].sort().map((engine) => (
+            <optgroup key={engine} label={engine.toUpperCase()}>
+              {sources.filter((s) => s.engine === engine).map((s) => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </optgroup>
+          ))}
         </select>
         <div className="row" style={{ gap: 4 }}>
           {RANGES.map(([label, sec]) => (

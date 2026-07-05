@@ -20,6 +20,14 @@
 - Retention: raw metrics 30 days; hourly rollups 1 year (see `scheduler/runMaintenance`).
 - Credentials: wizard input is split by the connector's field specs into non-secret config (JSON column) and secrets (AES-256-GCM blob via `vault/`). Decryption happens only inside connector calls.
 
+## Storage backends (packages/server/src/db)
+
+`store.ts` defines an async `Store` interface; the app is written against it so either backend works identically:
+- `sqlite.ts` — wraps Node's built-in `node:sqlite` (default; file at `~/.pulsedba`).
+- `mssqlStore.ts` — the user's own SQL Server repository (`PULSEDBA_STORE=mssql`). T-SQL schema auto-created on first run; `translateSql` rewrites the SQLite-dialect subset (positional params, `LIMIT`) to T-SQL; `upsert`/`insertIfAbsent` are dialect-specific. The repository **database** is expected to exist (grant the app `db_owner` on it) — `PULSEDBA_REPO_AUTOCREATE=true` optionally creates it via a `master` connection when the login has `dbcreator`.
+
+Operating model: agentless, pull-based. The scheduler is the only writer to the repository; monitored targets only receive read-only queries.
+
 ## Components (packages/server/src)
 
 | Module | Responsibility |
@@ -29,7 +37,13 @@
 | `alerts/` | Rule evaluation after every collection: threshold ops with duration gates, anomaly mode using trailing-7-day mean ± k·σ (min 30 samples); channels: UI (default), webhook/Slack/email (opt-in) |
 | `cost/` | CSV importers (AWS CE/CUR, Azure, GCP, LLM usage, generic), bundled LLM token price table, OLS month-end forecasting, budgets, perf↔cost insights (idle instances, MoM spikes) |
 | `demo/` | Deterministic synthetic generator for all 8 engines (LCG-seeded) — also the E2E test fixture |
-| `routes/` | REST API; secrets never serialized |
+| `inventory/` | Instance + database inventory (versions, editions, sizes, backups) per platform |
+| `integrations/dbatools.ts` | Optional auto-detected PowerShell/dbatools enrichment for MSSQL inventory |
+| `routes/` | REST API incl. `/api/platforms` (per-engine rollup) and `/api/inventory`; secrets never serialized |
+
+## Platform-first organization
+
+The UI never mixes engines. `/api/platforms` returns a per-engine rollup (instance count, health, alerts, findings, database count and total size). The frontend navigates Platform → Instances (searchable/filterable table built for 50+ rows) → Performance drill-down, plus a categorized Inventory page (Platform → Instance → Databases) with CSV export. Pickers use `<optgroup>` per platform; Advisors/Alerts have platform filters.
 
 ## Frontend (packages/web)
 

@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api, type DataSource, type Finding } from '../api';
 
 export function Advisors() {
+  const [params] = useSearchParams();
   const [findings, setFindings] = useState<Finding[]>([]);
   const [sources, setSources] = useState<DataSource[]>([]);
   const [filter, setFilter] = useState('all');
+  const [platform, setPlatform] = useState(params.get('platform') ?? 'all');
 
   const load = async () => {
     const [f, s] = await Promise.all([api.findings(), api.datasources()]);
@@ -13,7 +16,11 @@ export function Advisors() {
   useEffect(() => { void load(); }, []);
 
   const name = (id: string) => sources.find((s) => s.id === id)?.name ?? id.slice(0, 8);
-  const shown = findings.filter((f) => filter === 'all' || f.severity === filter);
+  const engineOf = (id: string) => sources.find((s) => s.id === id)?.engine ?? '';
+  const platforms = [...new Set(sources.map((s) => s.engine))].sort();
+  const shown = findings.filter(
+    (f) => (filter === 'all' || f.severity === filter) && (platform === 'all' || engineOf(f.ds_id) === platform),
+  );
 
   return (
     <>
@@ -21,9 +28,13 @@ export function Advisors() {
       <p className="page-sub">Proactive health checks and best-practice audits with actionable recommendations.</p>
 
       <div className="panel row">
+        <select style={{ maxWidth: 180 }} value={platform} onChange={(e) => setPlatform(e.target.value)}>
+          <option value="all">all platforms</option>
+          {platforms.map((p) => <option key={p}>{p}</option>)}
+        </select>
         {['all', 'critical', 'warning', 'info'].map((s) => (
           <button key={s} className={filter === s ? '' : 'secondary'} onClick={() => setFilter(s)}>
-            {s} {s !== 'all' && `(${findings.filter((f) => f.severity === s).length})`}
+            {s} {s !== 'all' && `(${findings.filter((f) => f.severity === s && (platform === 'all' || engineOf(f.ds_id) === platform)).length})`}
           </button>
         ))}
       </div>

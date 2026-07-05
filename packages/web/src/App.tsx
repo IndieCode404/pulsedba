@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { NavLink, Route, Routes } from 'react-router-dom';
 import { api, type AlertEvent } from './api';
 import { Overview } from './pages/Overview';
+import { Platforms } from './pages/Platforms';
+import { Inventory } from './pages/Inventory';
 import { DataSources } from './pages/DataSources';
 import { Performance } from './pages/Performance';
 import { Advisors } from './pages/Advisors';
@@ -12,6 +14,8 @@ import { Settings } from './pages/Settings';
 
 const NAV = [
   ['/', 'Overview'],
+  ['/platforms', 'Platforms'],
+  ['/inventory', 'Inventory'],
   ['/datasources', 'Data Sources'],
   ['/performance', 'Performance'],
   ['/advisors', 'Advisors'],
@@ -74,6 +78,8 @@ export function App() {
       <main className="main">
         <Routes>
           <Route path="/" element={<Overview />} />
+          <Route path="/platforms" element={<Platforms />} />
+          <Route path="/inventory" element={<Inventory />} />
           <Route path="/datasources" element={<DataSources />} />
           <Route path="/performance" element={<Performance />} />
           <Route path="/advisors" element={<Advisors />} />

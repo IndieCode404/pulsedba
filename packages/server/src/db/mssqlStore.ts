@@ -22,6 +22,8 @@ export interface RepoConfig {
   password: string;
   encrypt?: boolean;
   trustServerCertificate?: boolean;
+  /** When true, create the repository database if it does not exist (needs dbcreator). */
+  autoCreate?: boolean;
 }
 
 export function loadRepoConfig(): RepoConfig {
@@ -34,6 +36,7 @@ export function loadRepoConfig(): RepoConfig {
       password: process.env.PULSEDBA_REPO_PASSWORD ?? '',
       encrypt: process.env.PULSEDBA_REPO_ENCRYPT !== 'false',
       trustServerCertificate: process.env.PULSEDBA_REPO_TRUST_CERT === 'true',
+      autoCreate: process.env.PULSEDBA_REPO_AUTOCREATE === 'true',
     };
   }
   const path = join(HOME, 'repository.json');
@@ -55,7 +58,39 @@ export function loadRepoConfig(): RepoConfig {
   return cfg;
 }
 
+/**
+ * Optionally create the repository database before connecting to it.
+ * Off by default: the documented norm is to pre-create an empty database and
+ * grant the app db_owner on it. Enable only when the repo login has dbcreator.
+ */
+async function ensureDatabase(cfg: RepoConfig): Promise<void> {
+  if (!cfg.autoCreate) return;
+  if (!/^[A-Za-z0-9_]+$/.test(cfg.database)) {
+    throw new Error(`Refusing to auto-create database with unsafe name: ${cfg.database}`);
+  }
+  const master = new mssql.ConnectionPool({
+    server: cfg.server,
+    port: cfg.port ?? 1433,
+    database: 'master',
+    user: cfg.user,
+    password: cfg.password,
+    options: { encrypt: cfg.encrypt !== false, trustServerCertificate: cfg.trustServerCertificate ?? false },
+    pool: { max: 1, min: 0 },
+    requestTimeout: 30_000,
+  });
+  await master.connect();
+  try {
+    await master.request().batch(
+      `IF DB_ID(N'${cfg.database}') IS NULL BEGIN CREATE DATABASE [${cfg.database}]; END`,
+    );
+    console.log(`[pulsedba] repository database "${cfg.database}" ensured (autocreate)`);
+  } finally {
+    await master.close();
+  }
+}
+
 export async function mssqlStore(cfg: RepoConfig): Promise<Store> {
+  await ensureDatabase(cfg);
   const pool = new mssql.ConnectionPool({
     server: cfg.server,
     port: cfg.port ?? 1433,

@@ -71,6 +71,21 @@ export interface DashboardDef {
   layout: { tiles: DashboardTile[] };
 }
 
+export interface PlatformSummary {
+  engine: string; name: string; instances: number; healthy: number; errored: number;
+  openAlerts: number; critical: number; warnings: number; databases: number; totalBytes: number;
+}
+
+export interface InventoryInstance {
+  ds_id: string; collected_at: number; version: string | null; edition: string | null;
+  host_os: string | null; uptime_sec: number | null; properties: Record<string, string>;
+  databases: {
+    name: string; size_bytes: number | null; state: string | null;
+    recovery_model: string | null; owner: string | null; created: string | null;
+    compat_level: string | null; last_backup: number | null;
+  }[];
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
@@ -90,6 +105,10 @@ export const api = {
   createMonitoringUser: (engine: string, admin: Record<string, unknown>, username: string, password: string) =>
     req<{ ok: boolean; message: string }>(`/api/connectors/${engine}/create-monitoring-user`,
       { method: 'POST', body: JSON.stringify({ admin, username, password }) }),
+
+  platforms: () => req<PlatformSummary[]>('/api/platforms'),
+  inventory: (dsId?: string) => req<InventoryInstance[]>(`/api/inventory${dsId ? `?ds_id=${dsId}` : ''}`),
+  refreshInventory: (dsId: string) => req<{ ok: boolean }>(`/api/inventory/refresh/${dsId}`, { method: 'POST' }),
 
   datasources: () => req<DataSource[]>('/api/datasources'),
   createDatasource: (b: Record<string, unknown>) =>
