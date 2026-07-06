@@ -82,6 +82,38 @@ describe('API smoke (E2E over demo data)', () => {
     expect(inventory.every((i) => i.databases.length > 0)).toBe(true);
   });
 
+  it('MSSQL Health Center: patch, AG data-loss, backups, agent jobs over demo data', async () => {
+    const h = (await app.inject({ method: 'GET', url: '/api/platforms/mssql/health' })).json();
+    expect(h.instances).toHaveLength(1);
+    const inst = h.instances[0];
+    expect(inst.patchLagDays).toBeGreaterThan(0);
+    expect(inst.backupAgeHours).toBeGreaterThan(36);
+    expect(inst.agentJobFailures).toBe(1);
+
+    // AG matrix: 3 replicas × 2 databases, with data-at-risk on the async DR node
+    expect(h.ag).toHaveLength(6);
+    const atRisk = h.ag.find((r: { est_data_loss_sec: number | null }) => (r.est_data_loss_sec ?? 0) > 30);
+    expect(atRisk).toBeTruthy();
+    expect(atRisk.availability_mode).toBe('ASYNCHRONOUS_COMMIT');
+
+    // backups: broken log chain detected
+    const broken = h.backups.filter((b: { chain_ok: number }) => !b.chain_ok);
+    expect(broken.length).toBeGreaterThan(0);
+
+    // jobs: the failed log-backup job is surfaced
+    const failed = h.jobs.find((j: { last_outcome: string }) => j.last_outcome === 'Failed');
+    expect(failed.job_name).toContain('LOG');
+
+    // completeness manifest exposed via connectors
+    const metas = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as {
+      id: string; completeness: string; capabilities: string[];
+    }[];
+    const mssql = metas.find((m) => m.id === 'mssql')!;
+    expect(mssql.completeness).toBe('complete');
+    expect(mssql.capabilities).toContain('ag-data-loss');
+    expect(metas.filter((m) => m.completeness === 'basic')).toHaveLength(7);
+  });
+
   it('cost dashboard: summary, daily series, insights, budgets, CSV import', async () => {
     const summary = (await app.inject({ method: 'GET', url: '/api/cost/summary' })).json();
     expect(summary.monthToDate).toBeGreaterThan(0);

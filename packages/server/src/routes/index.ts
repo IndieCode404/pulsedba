@@ -72,6 +72,45 @@ export function registerRoutes(app: FastifyInstance, s: Store): void {
     return [...byEngine.values()].sort((a, b) => b.instances - a.instances);
   });
 
+  // ---- Platform Health Center (deep signals: patch/backup/AG/jobs/integrity) ----
+  app.get('/api/platforms/:engine/health', async (req) => {
+    const { engine } = req.params as { engine: string };
+    const sources = (await listDataSources(s)).filter((d) => d.engine === engine);
+    const latestMetric = async (dsId: string, name: string): Promise<number | null> => {
+      const r = await s.get<{ value: number }>(
+        'SELECT value FROM metrics WHERE ds_id = ? AND name = ? AND dims IS NULL ORDER BY ts DESC LIMIT 1',
+        dsId, name,
+      );
+      return r?.value ?? null;
+    };
+    const instances = [];
+    for (const d of sources) {
+      instances.push({
+        ds_id: d.id,
+        name: d.name,
+        environment: d.environment,
+        patchLagDays: await latestMetric(d.id, 'patch_lag_days'),
+        backupAgeHours: await latestMetric(d.id, 'backup_age_hours'),
+        dbsWithoutBackup: await latestMetric(d.id, 'backup_dbs_without_full'),
+        agentJobFailures: await latestMetric(d.id, 'agent_job_failures'),
+        suspectPages: await latestMetric(d.id, 'suspect_pages'),
+        checkdbAgeDays: await latestMetric(d.id, 'checkdb_age_days'),
+      });
+    }
+    const ids = sources.map((d) => d.id);
+    const inClause = ids.map(() => '?').join(', ') || `'-'`;
+    const ag = ids.length
+      ? await s.all(`SELECT * FROM ag_replica_state WHERE ds_id IN (${inClause}) ORDER BY ag_name, db_name, replica`, ...ids)
+      : [];
+    const backups = ids.length
+      ? await s.all(`SELECT * FROM backup_status WHERE ds_id IN (${inClause}) ORDER BY full_age_hours DESC`, ...ids)
+      : [];
+    const jobs = ids.length
+      ? await s.all(`SELECT * FROM agent_job_status WHERE ds_id IN (${inClause}) ORDER BY last_outcome, job_name`, ...ids)
+      : [];
+    return { instances, ag, backups, jobs };
+  });
+
   // ---- Inventory ----
   app.get('/api/inventory', async (req) => {
     const q = req.query as { ds_id?: string };

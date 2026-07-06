@@ -135,6 +135,41 @@ export async function storeCollectResult(
       JSON.stringify({ object: c.object, kind: c.kind }),
     );
   }
+
+  // Rich current-state grids: replace the previous snapshot for this source
+  const snap = result.snapshots;
+  if (snap?.agReplicaState) {
+    await s.run('DELETE FROM ag_replica_state WHERE ds_id = ?', dsId);
+    for (const r of snap.agReplicaState) {
+      await s.run(
+        `INSERT INTO ag_replica_state (ds_id, ag_name, replica, db_name, role, availability_mode, sync_state, log_send_queue_kb, redo_queue_kb, est_data_loss_sec, suspended, ts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        dsId, r.agName, r.replica, r.dbName, r.role, r.availabilityMode, r.syncState,
+        r.logSendQueueKb, r.redoQueueKb, r.estDataLossSec, r.suspended ? 1 : 0, ts,
+      );
+    }
+  }
+  if (snap?.backupStatus) {
+    await s.run('DELETE FROM backup_status WHERE ds_id = ?', dsId);
+    for (const r of snap.backupStatus) {
+      await s.run(
+        `INSERT INTO backup_status (ds_id, db_name, recovery_model, last_full_ts, last_diff_ts, last_log_ts, full_age_hours, log_age_hours, chain_ok, ts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        dsId, r.dbName, r.recoveryModel, r.lastFullTs, r.lastDiffTs, r.lastLogTs,
+        r.fullAgeHours, r.logAgeHours, r.chainOk ? 1 : 0, ts,
+      );
+    }
+  }
+  if (snap?.agentJobs) {
+    await s.run('DELETE FROM agent_job_status WHERE ds_id = ?', dsId);
+    for (const r of snap.agentJobs) {
+      await s.run(
+        `INSERT INTO agent_job_status (ds_id, job_name, enabled, last_run_ts, last_outcome, last_duration_sec, last_message, ts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        dsId, r.jobName, r.enabled ? 1 : 0, r.lastRunTs, r.lastOutcome, r.lastDurationSec, r.lastMessage, ts,
+      );
+    }
+  }
 }
 
 /** Roll raw metrics into hourly aggregates and prune per retention policy. */

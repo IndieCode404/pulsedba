@@ -35,6 +35,14 @@ export interface ConnectorMeta {
   /** Ready-to-copy least-privilege grant script shown in the wizard. */
   monitoringUserScript: string;
   docsUrl?: string;
+  /**
+   * Completeness contract: 'complete' connectors cover the full DBA
+   * checklist (patching, backups, HA/replication, growth, jobs, integrity);
+   * 'basic' connectors cover core metrics/advisors only. Shown in the UI.
+   */
+  completeness: 'complete' | 'basic';
+  /** Capability checklist ids covered by this connector (drives the UI matrix). */
+  capabilities: string[];
 }
 
 /** Merged non-secret config + decrypted secrets, as entered in the wizard. */
@@ -84,11 +92,53 @@ export interface CapacityItem {
   rowEstimate?: number;
 }
 
+/** Availability-group replica × database sync state (SQL Server; current snapshot). */
+export interface AgReplicaState {
+  agName: string;
+  replica: string;
+  dbName: string;
+  role: string; // PRIMARY | SECONDARY
+  availabilityMode: string; // SYNCHRONOUS_COMMIT | ASYNCHRONOUS_COMMIT
+  syncState: string; // SYNCHRONIZED | SYNCHRONIZING | NOT SYNCHRONIZING
+  logSendQueueKb: number | null; // potential data loss
+  redoQueueKb: number | null; // recovery lag
+  estDataLossSec: number | null;
+  suspended: boolean;
+}
+
+/** Per-database backup chain freshness (current snapshot). */
+export interface BackupStatusRow {
+  dbName: string;
+  recoveryModel: string | null;
+  lastFullTs: number | null;
+  lastDiffTs: number | null;
+  lastLogTs: number | null;
+  fullAgeHours: number | null;
+  logAgeHours: number | null; // null when SIMPLE recovery
+  chainOk: boolean;
+}
+
+/** Scheduler/agent job outcome (current snapshot). */
+export interface AgentJobRow {
+  jobName: string;
+  enabled: boolean;
+  lastRunTs: number | null;
+  lastOutcome: string; // Succeeded | Failed | Canceled | Running | Unknown
+  lastDurationSec: number | null;
+  lastMessage: string | null;
+}
+
 export interface CollectResult {
   metrics: MetricPoint[];
   topQueries?: TopQuery[];
   findings?: Finding[];
   capacity?: CapacityItem[];
+  /** Rich current-state grids persisted to dedicated snapshot tables. */
+  snapshots?: {
+    agReplicaState?: AgReplicaState[];
+    backupStatus?: BackupStatusRow[];
+    agentJobs?: AgentJobRow[];
+  };
 }
 
 export interface TestResult {

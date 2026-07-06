@@ -33,6 +33,31 @@ const RUNBOOKS: Record<string, string> = {
   bucket_quota_used_pct:
     'Couchbase bucket near quota: expect ejections and disk fetches (latency). Raise the RAM quota or ' +
     'add data nodes.',
+  ag_estimated_data_loss_sec:
+    'AG data at risk: this is your RPO exposure on failover. Check the log send queue and network ' +
+    'throughput to the secondary; verify the primary is not generating log faster than the link can ship. ' +
+    'For sync-commit replicas any sustained value here means they are effectively async.',
+  ag_log_send_queue_kb:
+    'AG log send queue growing: log blocks are waiting to ship to the secondary — check network and ' +
+    'secondary responsiveness. A large queue = data loss on failover.',
+  ag_redo_queue_kb:
+    'AG redo queue growing: the secondary is receiving but not applying fast enough — failover (RTO) ' +
+    'will be slow. Check secondary CPU/IO and long-running queries blocking redo.',
+  backup_age_hours:
+    'Backup overdue: check the backup job history and destination storage. Until a backup succeeds, ' +
+    'your RPO is the age of the last one. Verify newly-created databases are in the schedule.',
+  agent_job_failures:
+    'Agent job failed: open the failing step in job history — fix the root cause (login, path, timeout) ' +
+    'rather than re-running. Watch for maintenance jobs (backups, CHECKDB, index) failing silently.',
+  suspect_pages:
+    'Suspect pages present: this is active corruption evidence. Run DBCC CHECKDB on the affected ' +
+    'database now, check the IO subsystem/event log, and prepare page-level restores from backup.',
+  checkdb_age_days:
+    'CHECKDB stale: undetected corruption can invalidate every backup taken since it occurred. ' +
+    'Schedule weekly CHECKDB (or offload to a restored copy).',
+  patch_lag_days:
+    'Patch lag: review the missing CU fix list, test on non-production, and schedule the update. ' +
+    'Out-of-support builds get no security fixes at all.',
   failed_logins:
     'Failed-login spike: identify the source user/host (Advisors page lists recent failures). A single ' +
     'app user failing repeatedly is usually a rotated password not deployed everywhere; many users or ' +

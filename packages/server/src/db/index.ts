@@ -208,6 +208,45 @@ CREATE TABLE IF NOT EXISTS inventory_databases (
   extra TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_inventory_db ON inventory_databases(ds_id);
+CREATE TABLE IF NOT EXISTS ag_replica_state (
+  ds_id TEXT NOT NULL,
+  ag_name TEXT NOT NULL,
+  replica TEXT NOT NULL,
+  db_name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  availability_mode TEXT NOT NULL,
+  sync_state TEXT NOT NULL,
+  log_send_queue_kb REAL,
+  redo_queue_kb REAL,
+  est_data_loss_sec REAL,
+  suspended INTEGER NOT NULL DEFAULT 0,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ag_state ON ag_replica_state(ds_id);
+CREATE TABLE IF NOT EXISTS backup_status (
+  ds_id TEXT NOT NULL,
+  db_name TEXT NOT NULL,
+  recovery_model TEXT,
+  last_full_ts INTEGER,
+  last_diff_ts INTEGER,
+  last_log_ts INTEGER,
+  full_age_hours REAL,
+  log_age_hours REAL,
+  chain_ok INTEGER NOT NULL DEFAULT 0,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_backup_status ON backup_status(ds_id);
+CREATE TABLE IF NOT EXISTS agent_job_status (
+  ds_id TEXT NOT NULL,
+  job_name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_ts INTEGER,
+  last_outcome TEXT NOT NULL,
+  last_duration_sec INTEGER,
+  last_message TEXT,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_jobs ON agent_job_status(ds_id);
 `);
 }
 

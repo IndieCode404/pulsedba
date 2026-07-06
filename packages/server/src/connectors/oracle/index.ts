@@ -83,6 +83,8 @@ export const oracleConnector: Connector = {
     ],
     monitoringUserScript: MONITOR_SCRIPT,
     docsUrl: 'https://docs.oracle.com/en/database/oracle/oracle-database/',
+    completeness: 'basic',
+    capabilities: ['metrics', 'sessions', 'top-queries', 'advisors', 'inventory', 'security-audit', 'backups-rpo', 'capacity-forecast'],
   },
 
   async testConnection(cfg): Promise<TestResult> {

@@ -193,6 +193,8 @@ export const rdsConnector: Connector = {
     fields: AWS_FIELDS,
     monitoringUserScript: MONITOR_SCRIPT,
     docsUrl: 'https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Welcome.html',
+    completeness: 'basic',
+    capabilities: ['metrics', 'advisors', 'inventory', 'backups-rpo'],
   },
 
   async testConnection(cfg): Promise<TestResult> {

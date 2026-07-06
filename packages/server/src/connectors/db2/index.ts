@@ -83,6 +83,8 @@ export const db2Connector: Connector = {
     ],
     monitoringUserScript: MONITOR_SCRIPT,
     docsUrl: 'https://www.ibm.com/docs/en/db2/11.5?topic=functions-mon-get',
+    completeness: 'basic',
+    capabilities: ['metrics', 'sessions', 'top-queries', 'advisors', 'inventory', 'security-audit', 'capacity-forecast'],
   },
 
   async testConnection(cfg): Promise<TestResult> {

@@ -11,6 +11,29 @@ export interface ConnectorMeta {
   }[];
   monitoringUserScript: string;
   docsUrl?: string;
+  completeness: 'complete' | 'basic';
+  capabilities: string[];
+}
+
+export interface PlatformHealth {
+  instances: {
+    ds_id: string; name: string; environment: string;
+    patchLagDays: number | null; backupAgeHours: number | null; dbsWithoutBackup: number | null;
+    agentJobFailures: number | null; suspectPages: number | null; checkdbAgeDays: number | null;
+  }[];
+  ag: {
+    ds_id: string; ag_name: string; replica: string; db_name: string; role: string;
+    availability_mode: string; sync_state: string; log_send_queue_kb: number | null;
+    redo_queue_kb: number | null; est_data_loss_sec: number | null; suspended: number;
+  }[];
+  backups: {
+    ds_id: string; db_name: string; recovery_model: string | null;
+    full_age_hours: number | null; log_age_hours: number | null; chain_ok: number;
+  }[];
+  jobs: {
+    ds_id: string; job_name: string; enabled: number; last_run_ts: number | null;
+    last_outcome: string; last_duration_sec: number | null; last_message: string | null;
+  }[];
 }
 
 export interface DataSource {
@@ -107,6 +130,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ admin, username, password }) }),
 
   platforms: () => req<PlatformSummary[]>('/api/platforms'),
+  platformHealth: (engine: string) => req<PlatformHealth>(`/api/platforms/${engine}/health`),
   inventory: (dsId?: string) => req<InventoryInstance[]>(`/api/inventory${dsId ? `?ds_id=${dsId}` : ''}`),
   refreshInventory: (dsId: string) => req<{ ok: boolean }>(`/api/inventory/refresh/${dsId}`, { method: 'POST' }),
 

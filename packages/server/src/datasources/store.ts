@@ -145,6 +145,7 @@ export async function deleteDataSource(s: Store, id: string): Promise<void> {
   const tables = [
     'login_seen', 'security_snapshots', 'failed_login_cursor',
     'inventory_instances', 'inventory_databases',
+    'ag_replica_state', 'backup_status', 'agent_job_status',
     'metrics', 'metrics_hourly', 'query_stats', 'advisor_findings', 'alert_events',
   ];
   for (const t of tables) await s.run(`DELETE FROM ${t} WHERE ds_id = ?`, id);

@@ -94,6 +94,8 @@ export const couchbaseConnector: Connector = {
     ],
     monitoringUserScript: MONITOR_SCRIPT,
     docsUrl: 'https://docs.couchbase.com/server/current/rest-api/rest-intro.html',
+    completeness: 'basic',
+    capabilities: ['metrics', 'sessions', 'top-queries', 'advisors', 'inventory', 'replication'],
   },
 
   async testConnection(cfg): Promise<TestResult> {

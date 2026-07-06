@@ -153,4 +153,8 @@ export async function seedDefaultRules(s: Store): Promise<void> {
   await seed('Blocked sessions', 'blocked_sessions', 'threshold', '>', 5, 3, 120, 'warning');
   await seed('Cache hit anomaly', 'cache_hit_ratio', 'anomaly', '<', null, 3, 0, 'info');
   await seed('Failed login spike', 'failed_logins', 'threshold', '>=', 5, 3, 0, 'warning');
+  await seed('AG data at risk', 'ag_estimated_data_loss_sec', 'threshold', '>', 30, 3, 0, 'critical');
+  await seed('Backup overdue', 'backup_age_hours', 'threshold', '>', 36, 3, 0, 'warning');
+  await seed('Agent job failures', 'agent_job_failures', 'threshold', '>=', 1, 3, 0, 'warning');
+  await seed('Suspect pages (corruption)', 'suspect_pages', 'threshold', '>=', 1, 3, 0, 'critical');
 }

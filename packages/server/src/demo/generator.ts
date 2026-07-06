@@ -161,6 +161,77 @@ async function seedDemoInner(s: Store, days: number): Promise<{ datasources: num
       metricCount++;
     }
 
+    // Deep MSSQL health-tier demo: patch, AG matrix, backups, agent jobs, integrity
+    if (spec.engine === 'mssql') {
+      await insMetric('patch_lag_days', now, 87, null);
+      await insMetric('backup_age_hours', now, 41.5, null);
+      await insMetric('backup_dbs_without_full', now, 1, null);
+      await insMetric('agent_job_failures', now, 1, null);
+      await insMetric('suspect_pages', now, 0, null);
+      await insMetric('checkdb_age_days', now, 22, null);
+      metricCount += 6;
+      await insF('info', 'mssql.patch.behind',
+        'SQL Server 2022 build 16.0.4115.5 is behind CU21 (16.0.4185.3)',
+        'The latest update was released 87 days ago (current level CU12).',
+        'Schedule the latest Cumulative Update in the next patch window. Review the CU fix list; patch a non-production instance first.');
+      await insF('warning', 'mssql.ag.data_at_risk',
+        'AG AG-Orders: ~140s of data at risk for orders on SQLNODE3 (DR)',
+        'Estimated data loss on failover (last_commit delta): 140s; log send queue 51840 KB.',
+        'For async replicas this is your RPO exposure — verify it is within the agreed RPO. Check network throughput and primary log generation rate.');
+      await insF('critical', 'mssql.backup.log_chain',
+        'billing: FULL recovery but no log backups',
+        'The transaction log cannot be truncated and point-in-time recovery is impossible; the log file will grow until full.',
+        'Start scheduled log backups (e.g. every 15 min) or switch to SIMPLE recovery if PITR is not required.');
+      await insF('warning', 'mssql.integrity.checkdb_stale',
+        'audit: DBCC CHECKDB last clean 22 days ago',
+        'Undetected corruption can silently invalidate backups taken since it occurred.',
+        'Schedule DBCC CHECKDB (or PHYSICAL_ONLY on very large DBs) at least weekly, ideally on a restored copy.');
+
+      const insAg = (replica: string, dbn: string, role: string, mode: string, state: string,
+        sendKb: number | null, redoKb: number | null, loss: number | null, susp: number) =>
+        s.run(
+          `INSERT INTO ag_replica_state (ds_id, ag_name, replica, db_name, role, availability_mode, sync_state, log_send_queue_kb, redo_queue_kb, est_data_loss_sec, suspended, ts)
+           VALUES (?, 'AG-Orders', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ds.id, replica, dbn, role, mode, state, sendKb, redoKb, loss, susp, now,
+        );
+      for (const dbn of ['orders', 'billing']) {
+        await insAg('SQLNODE1', dbn, 'PRIMARY', 'SYNCHRONOUS_COMMIT', 'SYNCHRONIZED', 0, 0, null, 0);
+        await insAg('SQLNODE2', dbn, 'SECONDARY', 'SYNCHRONOUS_COMMIT', 'SYNCHRONIZED', 12, 40, 0, 0);
+        await insAg('SQLNODE3', dbn, 'SECONDARY', 'ASYNCHRONOUS_COMMIT',
+          dbn === 'orders' ? 'SYNCHRONIZING' : 'SYNCHRONIZED',
+          dbn === 'orders' ? 51840 : 210, dbn === 'orders' ? 8300 : 95,
+          dbn === 'orders' ? 140 : 4, 0);
+      }
+
+      const insBk = (dbn: string, model: string, fullAge: number | null, logAge: number | null, chain: number) =>
+        s.run(
+          `INSERT INTO backup_status (ds_id, db_name, recovery_model, last_full_ts, last_diff_ts, last_log_ts, full_age_hours, log_age_hours, chain_ok, ts)
+           VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+          ds.id, dbn, model,
+          fullAge === null ? null : now - Math.round(fullAge * 3600),
+          logAge === null ? null : now - Math.round(logAge * 3600),
+          fullAge, logAge, chain, now,
+        );
+      await insBk('orders', 'FULL', 6.2, 0.2, 1);
+      await insBk('appdb', 'FULL', 8.1, 0.3, 1);
+      await insBk('billing', 'FULL', 41.5, null, 0);
+      await insBk('staging', 'SIMPLE', 30.0, null, 1);
+      await insBk('hr', 'SIMPLE', null, null, 0);
+
+      const insJob = (name: string, outcome: string, ageH: number, durS: number, msg: string | null) =>
+        s.run(
+          `INSERT INTO agent_job_status (ds_id, job_name, enabled, last_run_ts, last_outcome, last_duration_sec, last_message, ts)
+           VALUES (?, ?, 1, ?, ?, ?, ?, ?)`,
+          ds.id, name, now - Math.round(ageH * 3600), outcome, durS, msg, now,
+        );
+      await insJob('DatabaseBackup - FULL', 'Succeeded', 6.2, 1860, null);
+      await insJob('DatabaseBackup - LOG', 'Failed', 0.4,
+        12, 'Executed as user: NT SERVICE\\SQLSERVERAGENT. Operating system error 112 (There is not enough space on the disk.)');
+      await insJob('IndexOptimize - USER_DATABASES', 'Succeeded', 27.1, 5430, null);
+      await insJob('DBCC CHECKDB - USER_DATABASES', 'Succeeded', 22 * 24, 7210, null);
+      await insJob('Purge job history', 'Succeeded', 12.5, 8, null);
+    }
+
     // Inventory: instance + databases (categorized fleet view)
     const dbCount = 4 + Math.round(rnd() * 4);
     const inv: InstanceInventory = {
@@ -224,6 +295,7 @@ export async function removeDemo(s: Store): Promise<void> {
   const tables = [
     'login_seen', 'security_snapshots', 'failed_login_cursor',
     'inventory_instances', 'inventory_databases',
+    'ag_replica_state', 'backup_status', 'agent_job_status',
     'metrics', 'query_stats', 'advisor_findings', 'alert_events',
   ];
   for (const id of ids) {

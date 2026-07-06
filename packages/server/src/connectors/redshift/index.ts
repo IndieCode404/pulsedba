@@ -51,6 +51,8 @@ export const redshiftConnector: Connector = {
     ],
     monitoringUserScript: MONITOR_SCRIPT,
     docsUrl: 'https://docs.aws.amazon.com/redshift/latest/dg/cm_chap_system-tables.html',
+    completeness: 'basic',
+    capabilities: ['metrics', 'sessions', 'top-queries', 'advisors', 'inventory', 'security-audit', 'capacity-forecast'],
   },
 
   async testConnection(cfg): Promise<TestResult> {

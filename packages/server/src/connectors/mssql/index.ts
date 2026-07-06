@@ -69,6 +69,12 @@ export const mssqlConnector: Connector = {
     monitoringUserScript: MONITOR_SCRIPT,
     docsUrl:
       'https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-views/',
+    completeness: 'complete',
+    capabilities: [
+      'metrics', 'waits', 'sessions', 'blocking', 'top-queries', 'advisors', 'inventory',
+      'security-audit', 'patch-status', 'backups-rpo', 'ag-data-loss', 'db-growth',
+      'agent-jobs', 'integrity', 'capacity-forecast',
+    ],
   },
 
   async testConnection(cfg): Promise<TestResult> {
@@ -229,6 +235,12 @@ export const mssqlConnector: Connector = {
         /* no AG configured */
       }
 
+      // Deep health tier: patch status, AG data-loss, backups, agent jobs, integrity, growth
+      const { deepCollectMssql } = await import('../../mssqlHealth/deepCollect.js');
+      const deep = await deepCollectMssql(p);
+      metrics.push(...(deep.metrics ?? []));
+      findings.push(...(deep.findings ?? []));
+
       // Capacity: database sizes
       const cap = await p.request().query(`
         SELECT d.name AS object, CAST(SUM(mf.size) * 8192.0 AS bigint) AS bytes
@@ -240,7 +252,7 @@ export const mssqlConnector: Connector = {
         sizeBytes: Number(r.bytes),
       }));
 
-      return { metrics, findings, topQueries, capacity };
+      return { metrics, findings, topQueries, capacity, snapshots: deep.snapshots };
     });
   },
 

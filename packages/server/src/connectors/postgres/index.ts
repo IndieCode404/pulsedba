@@ -53,6 +53,8 @@ export const postgresConnector: Connector = {
     ],
     monitoringUserScript: MONITOR_SCRIPT,
     docsUrl: 'https://www.postgresql.org/docs/current/monitoring-stats.html',
+    completeness: 'basic',
+    capabilities: ['metrics', 'sessions', 'blocking', 'top-queries', 'advisors', 'inventory', 'security-audit', 'capacity-forecast'],
   },
 
   async testConnection(cfg): Promise<TestResult> {

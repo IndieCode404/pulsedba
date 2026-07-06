@@ -31,6 +31,8 @@ export const auroraConnector: Connector = {
     ],
     monitoringUserScript: MONITOR_SCRIPT,
     docsUrl: 'https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/',
+    completeness: 'basic',
+    capabilities: ['metrics', 'advisors', 'inventory', 'replication'],
   },
 
   async testConnection(cfg): Promise<TestResult> {
